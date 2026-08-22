@@ -1,0 +1,36 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "vllm": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "LiteLLM Proxied Models",
+      "options": {
+        "baseURL": "{env:LITELLM_BASE_URL}",
+        "apiKey": "{env:LITELLM_API_KEY}"
+      },
+      "models": {
+        "Qwen3.6-27B-FP8": {
+          "name": "Qwen3.6-27B-FP8",
+          "limit": {
+            "context": 256000,
+            "output": 65536
+          }
+        },
+        "Qwen3.6-27B-FP8-no-thinking": {
+          "name": "Qwen3.6-27B-FP8-no-thinking",
+          "limit": {
+            "context": 256000,
+            "output": 65536
+          }
+        },
+        "Qwen3.5-35B-A3B-FP8": {
+          "name": "Qwen3.5-35B-A3B-FP8",
+          "limit": {
+            "context": 256000,
+            "output": 65536
+          }
+        }
+      }
+    }
+  }
+}

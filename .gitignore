@@ -1,0 +1,23 @@
+# --- Secretos ---
+# opencode.json lleva la apiKey del proxy LiteLLM en texto plano.
+# Se versiona opencode.example.json (sin clave) en su lugar.
+opencode.json
+.env
+*.key
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# --- Estado en ejecución ---
+bladerf-control-center/data/settings.json
+
+# --- Capturas IQ (pesan mucho) ---
+*.iq
+*.sigmf-data
+*.bladerf
+captures/

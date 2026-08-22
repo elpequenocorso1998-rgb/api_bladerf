@@ -1,0 +1,27 @@
+# Núcleo
+Flask>=3.0,<4
+Flask-SocketIO>=5.3,<6
+python-socketio>=5.11,<6
+python-engineio>=4.9,<5
+flasgger>=0.9.7.1
+
+# DSP / numérico
+numpy>=1.26,<2.1
+scipy>=1.11,<2
+
+# Audio
+sounddevice>=0.4.6,<0.5   # solo necesario si SDR_LOCAL_AUDIO_PLAYBACK=true
+pydub>=0.25,<0.26          # requiere ffmpeg instalado en el sistema para MP3/etc.
+
+# Validación / config
+pydantic>=2.6,<3
+python-dotenv>=1.0,<2
+
+# Testing
+pytest>=8.0,<9
+
+# --- Hardware real ---
+# Los bindings de Python de BladeRF NO se instalan con pip: vienen con el
+# SDK oficial de Nuand (https://github.com/Nuand/bladeRF). Instálalos aparte
+# y asegúrate de que el módulo `bladerf` esté en tu PYTHONPATH antes de
+# arrancar la app con SDR_BACKEND=bladerf.
