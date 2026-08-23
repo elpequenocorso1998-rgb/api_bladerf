@@ -71,13 +71,35 @@ python -c "import bladerf; b=bladerf.BladeRF(); print(b.get_device_speed()); b.c
 # DeviceSpeed.High   -> estás en USB 2.0, el streaming va a fallar
 ```
 
-**Actualización 2026-08-23**: se flasheó **v0.16.0** en la SPI flash
-(`bladeRF-cli -L`), tras verificar tamaño exacto (12 858 972 B) y sha256
-contra el publicado por Nuand, y probarlo primero en RAM (`-l`, reversible).
-Confirmado arrancando desde flash tras reset: `get_fpga_version()` = v0.16.0,
-USB sigue en SuperSpeed, los 8 tests de hardware en verde (incluida la
-detección de DVB-T real). El trim VCTCXO sigue en su valor de fábrica
-`0x1dab`, sin tocar.
+### ⚠️ NO flashear FPGA v0.16.0 con esta libbladeRF
+
+Se flasheó v0.16.0 y **hubo que revertirlo**. Medido:
+
+| Bitstream FPGA | Throughput real pedido 2 Msps |
+|---|---|
+| v0.16.0 | **0,500 Msps — el 25 %** |
+| v0.14.0 | **2,000 Msps — el 100 %** |
+
+`libbladeRF 2.5.0` (paquete Ubuntu `0.2023.02-4build1`) no es compatible con
+el bitstream v0.16.0. El aviso que aparece al abrir el dispositivo —
+*«FPGA version (v0.16.0) is newer than entries in libbladeRF's compatibility
+table»*— **no es cosmético**: el hardware entregaba una de cada cuatro
+muestras.
+
+Lo peligroso es lo silencioso que fue: no había errores, ni timeouts, y los
+8 tests de hardware seguían en verde porque **ninguno medía el caudal**. El
+síntoma apareció lejísimos del origen: el audio de FM salía a la cuarta parte
+del ritmo y sonaba acelerado y entrecortado, como estática.
+
+Ahora hay un test que lo vigila:
+`tests/test_hardware.py::test_streaming_keeps_up_with_the_requested_sample_rate`.
+
+**La placa está en v0.14.0** (revertida y verificada al 100 %). Para poder
+usar v0.16.0 habría que actualizar antes libbladeRF: Ubuntu noble solo trae
+`0.2023.02`, así que habría que compilarla del fuente de Nuand (la release
+más reciente es `2025.10`). No se ha hecho: el sistema funciona.
+
+El trim VCTCXO sigue en su valor de fábrica `0x1dab`, sin tocar.
 
 ---
 
@@ -87,7 +109,7 @@ detección de DVB-T real). El trim VCTCXO sigue en su valor de fábrica
 - Serial: `4082a5d0f4044f028598bbef4f219023` (USB `2cf0:5250`).
 - `get_fpga_size()` = **301** = `BLADERF_FPGA_A9`. ⚠️ La variedad **no** se puede
   deducir del tamaño de flash (16 MB en varias): usar siempre `get_fpga_size()`.
-- Firmware FX3 **v2.4.0**, bitstream FPGA **v0.16.0** (flasheado 2026-08-23, ver arriba).
+- Firmware FX3 **v2.4.0**, bitstream FPGA **v0.14.0** (v0.16.0 revertido, ver arriba).
 - Referencia: VCTCXO interno de 38,4 MHz, trim DAC `0x1dab`.
 
 ---
@@ -131,6 +153,9 @@ bladerf.CHANNEL_TX(0)   # 1 = TX1
 | Saturación | Un 4,7 % de muestras saturadas destruye la autocorrelación del prefijo cíclico: las señales *más fuertes* dejan de detectarse |
 | Tras cambiar de frecuencia o ganancia | Descartar unos bloques: el primero sale con el ajuste anterior |
 | `pkill -f <patrón>` | Mata la propia shell de la herramienta; usar `pkill -x` |
+| Bitstream FPGA más nuevo que libbladeRF | Entrega muestras a menor ritmo SIN dar error. Medir siempre el caudal, no solo que "llegan muestras" |
+| El discriminador FM devuelve RADIANES | Escalar por una constante fija recorta la salida. Normalizar por `if_rate/(2π)/desviación_máxima` |
+| Diezmar sin filtrar antes | Pliega toda la banda encima del canal. Filtrar DESPUÉS no lo arregla |
 
 ---
 
@@ -162,9 +187,8 @@ entorno (`libtorchaudio.abi3.so` no carga) y se desinstaló a propósito.
 
 ## Sesión 2026-08-23: firmware, GSM/2G e interfaz
 
-- **Firmware actualizado**: v0.14.0 -> **v0.16.0**, verificado (tamaño exacto
-  y sha256 contra Nuand), probado primero en RAM y luego escrito en flash.
-  8/8 tests de hardware en verde tras el flasheo. Ver más arriba.
+- **Firmware**: se flasheó v0.16.0 y **se revirtió a v0.14.0**: v0.16.0 con
+  esta libbladeRF solo entrega el 25 % de las muestras. Ver arriba.
 - **Firmware propio (a medida)**: NO es viable en este entorno. No hay
   Quartus Prime instalado ni el árbol HDL de Nuand descargado, y compilar un
   bitstream o firmware FX3 desde cero es un proyecto de semanas con riesgo

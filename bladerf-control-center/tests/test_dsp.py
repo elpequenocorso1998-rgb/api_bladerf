@@ -59,3 +59,62 @@ def test_spectrum_analyzer_smoothing_reduces_variance():
             diffs.append(np.mean(np.abs(psd - last)))
         last = psd.copy()
     assert np.mean(diffs) < 20  # el suavizado evita saltos bruscos entre frames
+
+
+def test_fm_output_stays_within_pcm_range():
+    """La salida del demodulador no puede salirse de ±1.
+
+    Se envía al navegador como PCM16 con `np.clip(audio * 32767)`, así que
+    cualquier exceso se recorta. El factor `x5` fijo que había antes daba
+    picos de ±12 y recortaba el 76,6 % de las muestras sobre FM real: eso no
+    suena a música, suena a distorsión constante. La escala correcta es
+    física (radianes -> Hz de desviación -> fracción de los 75 kHz de
+    desviación máxima), no una constante inventada.
+    """
+    fs, audio_rate = 1_000_000, 50_000
+    n = fs // 2
+    t = np.arange(n) / fs
+
+    # FM con desviación PLENA (75 kHz), que es el peor caso legítimo.
+    message = np.sin(2 * np.pi * 1000 * t)
+    phase = 2 * np.pi * 75_000 * np.cumsum(message) / fs
+    iq = np.exp(1j * phase).astype(np.complex64)
+
+    demod = FMDemodulator(audio_rate=audio_rate, sample_rate=fs)
+    audio = np.concatenate([demod.process(iq[i:i + 16384])
+                            for i in range(0, len(iq) - 16384, 16384)])
+
+    clipped = np.mean(np.abs(audio) > 1.0)
+    assert clipped < 0.01, f"{clipped:.1%} de muestras fuera de ±1 (se recortarían)"
+    # Y tampoco puede quedarse tan bajo que no se oiga nada.
+    assert np.sqrt(np.mean(audio ** 2)) > 0.01
+
+
+def test_fm_decimation_filters_out_adjacent_channels():
+    """Diezmar sin filtrar antes pliega las emisoras vecinas sobre la buena.
+
+    Se construye una señal con la emisora deseada en el centro y una
+    interferencia fuerte a 400 kHz — que al diezmar por 20 sin filtrar caería
+    justo dentro de la banda de audio. Con el antialias en su sitio, la
+    interferencia tiene que quedar muy por debajo.
+    """
+    fs, audio_rate = 1_000_000, 50_000
+    n = fs // 2
+    t = np.arange(n) / fs
+
+    wanted = np.exp(1j * 2 * np.pi * 75_000 * np.cumsum(np.sin(2 * np.pi * 1000 * t)) / fs)
+    # Interferencia potente fuera del canal: debe quedar filtrada, no plegada.
+    interferer = 3.0 * np.exp(2j * np.pi * 400_000 * t)
+    iq = (wanted + interferer).astype(np.complex64)
+
+    demod = FMDemodulator(audio_rate=audio_rate, sample_rate=fs)
+    audio = np.concatenate([demod.process(iq[i:i + 16384])
+                            for i in range(0, len(iq) - 16384, 16384)])
+
+    steady = audio[len(audio) // 3:]
+    spectrum = np.abs(np.fft.rfft(steady))
+    freqs = np.fft.rfftfreq(len(steady), d=1 / audio_rate)
+
+    # El tono de 1 kHz de la emisora deseada debe seguir siendo el dominante.
+    peak = freqs[np.argmax(spectrum)]
+    assert 900 < peak < 1100, f"la interferencia se plegó encima: pico en {peak:.0f} Hz"

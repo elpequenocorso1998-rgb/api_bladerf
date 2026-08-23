@@ -7,7 +7,7 @@ sencillos, sin tocar hilos ni hardware.
 from __future__ import annotations
 
 import numpy as np
-from scipy.signal import butter, lfilter
+from scipy.signal import butter, firwin, lfilter
 
 #: Ancho de un canal de FM comercial. La etapa intermedia del demodulador no
 #: debe bajar de aquí o se recorta la propia señal.
@@ -57,9 +57,11 @@ class FMDemodulator:
 
     def __init__(self, audio_rate: int, sample_rate: int | None = None,
                  decim_iq: int | None = None, decim_audio: int | None = None,
-                 deemphasis_us: float = 50.0, lpf_cutoff_hz: float = 15000.0):
+                 deemphasis_us: float = 50.0, lpf_cutoff_hz: float = 15000.0,
+                 max_deviation_hz: float = 75_000.0):
         self.audio_rate = audio_rate
         self.sample_rate = sample_rate
+        self.max_deviation_hz = max_deviation_hz
 
         if decim_iq is not None and decim_audio is not None:
             self.decim_iq, self.decim_audio = decim_iq, decim_audio
@@ -69,6 +71,33 @@ class FMDemodulator:
                 audio_rate,
             )
         self._last_iq = 0j
+
+        # Tasa de la frecuencia intermedia: tras diezmar el IQ pero antes de
+        # bajar a audio. Es donde vive el discriminador.
+        self.if_rate = float(audio_rate * self.decim_audio)
+
+        # --- Antialias de la etapa 1: IQ -> FI ---
+        # Diezmar sin filtrar antes PLIEGA todo el espectro sobre la banda
+        # que queda. A 2 Msps diezmando por 10, todo lo que hay entre ±1 MHz
+        # (otras emisoras de FM incluidas) caía encima del canal deseado.
+        # Medido sobre FM real: filtrar antes mejora 6,6 dB el piloto de 19 kHz.
+        if self.decim_iq > 1:
+            self.taps_iq = firwin(129, 0.9 / self.decim_iq)
+            self._zi_iq = np.zeros(len(self.taps_iq) - 1, dtype=np.complex128)
+        else:
+            self.taps_iq = None
+            self._zi_iq = None
+
+        # --- Antialias de la etapa 2: FI -> audio ---
+        # El paso-bajo de audio tiene que aplicarse ANTES de diezmar, no
+        # después: filtrar después no deshace el plegado, solo lo esconde.
+        if self.decim_audio > 1:
+            cutoff = min(lpf_cutoff_hz, 0.45 * self.audio_rate)
+            self.taps_audio = firwin(129, cutoff / (self.if_rate / 2.0))
+            self._zi_audio = np.zeros(len(self.taps_audio) - 1)
+        else:
+            self.taps_audio = None
+            self._zi_audio = None
 
         nyquist = audio_rate / 2.0
         self.b_lpf, self.a_lpf = butter(4, lpf_cutoff_hz / nyquist, btype="low")
@@ -84,21 +113,45 @@ class FMDemodulator:
 
     def process(self, iq: np.ndarray) -> np.ndarray:
         """Recibe un bloque IQ (a sample_rate) y devuelve audio demodulado
-        (a audio_rate), listo para reproducir."""
+        (a audio_rate), listo para reproducir.
+
+        La salida está normalizada a ±1 para la desviación máxima de FM
+        comercial (75 kHz), NO escalada por un factor fijo. El factor `x5`
+        que había antes era una constante arbitraria que no tenía en cuenta
+        ni el ritmo de la FI ni la desviación: el discriminador devuelve
+        radianes por muestra (hasta ±2,36 rad para 75 kHz a 200 kHz de FI),
+        así que multiplicar por 5 daba picos de ±12 cuando el rango útil es
+        ±1. Medido sobre FM real: el **76,6 % de las muestras se recortaba**
+        al convertirlas a PCM16 para el navegador, y eso es exactamente lo
+        que se oía — distorsión constante en lugar de música.
+        """
         iq = iq - np.mean(iq)
+
+        # Etapa 1: paso-bajo ANTES de diezmar, o se pliega la banda entera.
+        if self.taps_iq is not None:
+            iq, self._zi_iq = lfilter(self.taps_iq, [1.0], iq, zi=self._zi_iq)
         iq_dec = iq[:: self.decim_iq]
 
+        # Discriminador de fase: la derivada de la fase es la frecuencia
+        # instantánea, que es justo la señal moduladora en FM.
         delayed = np.insert(iq_dec[:-1], 0, self._last_iq)
         self._last_iq = iq_dec[-1] if len(iq_dec) else self._last_iq
-
         demod = np.angle(iq_dec * np.conj(delayed))
+
+        # rad/muestra -> Hz de desviación -> fracción de la desviación máxima.
+        # Así la escala es física y no depende de constantes inventadas.
+        demod = demod * (self.if_rate / (2.0 * np.pi)) / self.max_deviation_hz
+
+        # Etapa 2: paso-bajo de audio ANTES de diezmar.
+        if self.taps_audio is not None:
+            demod, self._zi_audio = lfilter(self.taps_audio, [1.0], demod,
+                                            zi=self._zi_audio)
         audio_raw = demod[:: self.decim_audio]
 
         audio, self._zi_deemp = lfilter(self.b_deemp, self.a_deemp, audio_raw, zi=self._zi_deemp)
         audio, self._zi_lpf = lfilter(self.b_lpf, self.a_lpf, audio, zi=self._zi_lpf)
 
-        audio = audio - np.mean(audio)
-        return (audio * 5.0).astype(np.float32)
+        return (audio - np.mean(audio)).astype(np.float32)
 
 
 class AMDemodulator:

@@ -276,3 +276,50 @@ def test_detects_real_dvbt_multiplex():
     assert det.details["n_fft"] in (2048, 8192)
     # La separación medida debe caer muy cerca de la del estándar.
     assert det.details["spacing_error_pct"] < 5.0
+
+
+@requires_device
+def test_streaming_keeps_up_with_the_requested_sample_rate():
+    """El hardware debe entregar las muestras al ritmo pedido, no más lento.
+
+    Este test existe por una regresión real: al flashear el bitstream de FPGA
+    v0.16.0, libbladeRF 2.5.0 (que avisa de que esa versión es «newer than
+    entries in its compatibility table») solo recibía **0,500 Msps de los
+    2 Msps pedidos — exactamente el 25 %**. Nada fallaba de forma visible: no
+    había errores, ni timeouts, y el resto de tests de hardware seguían en
+    verde porque ninguno medía el CAUDAL.
+
+    El síntoma llegaba muy lejos del origen: el audio de FM se generaba a la
+    cuarta parte del ritmo real y sonaba acelerado y entrecortado, como
+    estática. Se revirtió a v0.14.0, que entrega el 100 %.
+
+    Un margen del 90 % deja sitio a la variabilidad del USB sin dejar pasar
+    una degradación seria.
+    """
+    import time
+
+    backend = open_backend(sample_rate=2_000_000, buffer_size=16384)
+    try:
+        backend.set_rx_frequency(int(94.9e6))
+        backend.enable_rx(True)
+        for _ in range(20):                       # descarta el arranque
+            backend.sync_rx(16384)
+
+        blocks = 100
+        started = time.perf_counter()
+        for _ in range(blocks):
+            backend.sync_rx(16384)
+        elapsed = time.perf_counter() - started
+    finally:
+        backend.enable_rx(False)
+        backend.close()
+
+    achieved = blocks * 16384 / elapsed
+    fraction = achieved / 2_000_000
+    assert fraction > 0.9, (
+        f"solo se reciben {achieved/1e6:.3f} Msps de los 2 Msps pedidos "
+        f"({fraction:.0%}). Suele significar que el bitstream de la FPGA no es "
+        f"compatible con la libbladeRF instalada: mira el aviso "
+        f"«FPGA version ... is newer than entries in libbladeRF's compatibility "
+        f"table» al abrir el dispositivo."
+    )

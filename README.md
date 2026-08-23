@@ -324,6 +324,39 @@ ganancia que escribas se ignora.
 
 ---
 
+## Audio de FM: dos fallos que sonaban igual
+
+Si la radio suena a estática, hay dos causas distintas ya corregidas y
+vigiladas por tests. Merece la pena conocerlas porque el síntoma es el mismo:
+
+### 1. La salida del demodulador se recortaba (76,6 % de las muestras)
+
+El discriminador FM devuelve **radianes por muestra** (hasta ±2,36 rad para
+los 75 kHz de desviación de FM comercial). El código escalaba esa salida por
+una constante fija `× 5`, lo que daba picos de ±12 cuando el rango útil que
+admite el PCM16 del navegador es ±1. Resultado: el **76,6 %** de las muestras
+se recortaba. Eso no suena a música, suena a distorsión constante.
+
+Ahora la escala es física: `radianes → Hz de desviación → fracción de los
+75 kHz máximos`. Recorte medido sobre FM real: **0,05 %**.
+
+Además, el diezmado se hacía **sin filtro antialias**: a 2 Msps diezmando por
+10, todo lo que había entre ±1 MHz (otras emisoras incluidas) se plegaba
+sobre el canal deseado. Filtrar antes mejora 6,6 dB el piloto de 19 kHz.
+
+### 2. El firmware entregaba solo el 25 % de las muestras
+
+Ver [CLAUDE.md](CLAUDE.md): el bitstream de FPGA v0.16.0 con `libbladeRF
+2.5.0` entrega **0,500 Msps de los 2 Msps pedidos**, sin dar ningún error. El
+audio salía a la cuarta parte del ritmo y **sonaba acelerado**. Revertido a
+v0.14.0.
+
+La lección: *«llegan muestras»* no es lo mismo que *«llegan al ritmo
+correcto»*. Ahora hay un test que mide el caudal
+(`test_streaming_keeps_up_with_the_requested_sample_rate`).
+
+---
+
 ## 2G · GSM
 
 Pestaña «2G · GSM». Detecta BTS activas por el tono FCCH (Frequency

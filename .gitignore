@@ -36,3 +36,4 @@ frontend/tsconfig.tsbuildinfo
 
 # --- Grabaciones de audio (pesan y son datos, no código) ---
 bladerf-control-center/data/recordings/
+prueba_fm.wav
