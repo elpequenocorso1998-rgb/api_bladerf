@@ -21,7 +21,8 @@ from pydantic import BaseModel, ValidationError
 
 from api.auth import require_api_key
 from api.schemas import (
-    AgcRequest, AutoGainRequest, GainRequest, MuteRequest, RxTuneRequest, SampleRateRequest,
+    AgcRequest, AiCutRequest, AiEnhanceRequest, AiFileRequest,
+    AutoGainRequest, RecordStartRequest, GainRequest, MuteRequest, RxTuneRequest, SampleRateRequest,
     ScanRequest, SquelchRequest, TxDeviationRequest, TxModeRequest,
     TxParamsRequest, TxPauseRequest, TxPlayRequest, TxStateRequest,
     TxTuneRequest, TxVolumeRequest,
@@ -436,3 +437,205 @@ def rx_autogain():
     """
     body = validate(AutoGainRequest)
     return jsonify(_engine().auto_gain(target_dbfs=body.target_dbfs))
+
+
+# ===========================================================================
+#  GRABACIÓN
+# ===========================================================================
+@api_bp.route("/rec/status", methods=["GET"])
+@require_api_key
+def rec_status():
+    """Estado de la grabación en curso."""
+    return jsonify(_engine().recorder.status())
+
+
+@api_bp.route("/rec/start", methods=["POST"])
+@require_api_key
+def rec_start():
+    """Empieza a grabar el audio demodulado a un WAV.
+
+    Se graba la señal demodulada aunque el squelch la esté cortando: el
+    squelch y el mute son para los altavoces, no para la grabación.
+    """
+    body = validate(RecordStartRequest)
+    engine = _engine()
+    return jsonify(engine.recorder.start(
+        name=body.name,
+        max_seconds=body.max_seconds,
+        meta={"freq_mhz": round(engine.rx_freq_hz / 1e6, 4),
+              "gain_db": engine.rx_gain_db},
+    ))
+
+
+@api_bp.route("/rec/stop", methods=["POST"])
+@require_api_key
+def rec_stop():
+    """Cierra la grabación en curso."""
+    return jsonify(_engine().recorder.stop())
+
+
+@api_bp.route("/rec/list", methods=["GET"])
+@require_api_key
+def rec_list():
+    """Lista las grabaciones guardadas."""
+    return jsonify({"recordings": _engine().recorder.list_recordings()})
+
+
+@api_bp.route("/rec/<path:filename>", methods=["DELETE"])
+@require_api_key
+def rec_delete(filename: str):
+    """Borra una grabación."""
+    _engine().recorder.resolve(filename).unlink()
+    return jsonify({"message": f"Grabación {filename} borrada"})
+
+
+@api_bp.route("/rec/<path:filename>/audio", methods=["GET"])
+@require_api_key
+def rec_audio(filename: str):
+    """Devuelve el WAV para reproducirlo o descargarlo."""
+    from flask import send_file
+    return send_file(_engine().recorder.resolve(filename), mimetype="audio/wav")
+
+
+# ===========================================================================
+#  MODELOS DE IA (Hugging Face)
+# ===========================================================================
+@api_bp.route("/ai/models", methods=["GET"])
+@require_api_key
+def ai_models():
+    """Qué modelos hay, en qué dispositivo corren y cuáles están cargados."""
+    from ai import models
+    return jsonify(models.describe())
+
+
+@api_bp.route("/ai/jobs", methods=["GET"])
+@require_api_key
+def ai_jobs():
+    """Histórico de trabajos de IA, del más reciente al más antiguo."""
+    from ai.jobs import jobs
+    return jsonify({"jobs": jobs.list()})
+
+
+@api_bp.route("/ai/jobs/<job_id>", methods=["GET"])
+@require_api_key
+def ai_job(job_id: str):
+    """Estado y resultado de un trabajo concreto."""
+    from ai.jobs import jobs
+    job = jobs.get(job_id)
+    if job is None:
+        return jsonify({"error": f"Trabajo {job_id} no encontrado"}), 404
+    return jsonify(job.as_dict())
+
+
+def _submit_audio_job(kind: str, filename: str, work):
+    """Encola una tarea sobre una grabación ya guardada."""
+    from ai.jobs import jobs
+
+    recorder = _engine().recorder
+    recorder.resolve(filename)          # valida el nombre antes de encolar
+
+    def run():
+        audio, rate = recorder.read(filename)
+        return work(audio, rate)
+
+    return jsonify(jobs.submit(kind, run, detail=filename).as_dict()), 202
+
+
+@api_bp.route("/ai/transcribe", methods=["POST"])
+@require_api_key
+def ai_transcribe():
+    """Transcribe una grabación con Whisper. Responde 202 con el id del trabajo."""
+    from ai import models
+    body = validate(AiFileRequest)
+    return _submit_audio_job(
+        "transcribe", body.file,
+        lambda audio, rate: models.transcribe(audio, rate, language=body.language),
+    )
+
+
+@api_bp.route("/ai/classify", methods=["POST"])
+@require_api_key
+def ai_classify():
+    """Etiqueta una grabación con AST (música, voz, estática...)."""
+    from ai import models
+    body = validate(AiFileRequest)
+    return _submit_audio_job(
+        "classify", body.file,
+        lambda audio, rate: models.classify(audio, rate),
+    )
+
+
+@api_bp.route("/ai/segments", methods=["POST"])
+@require_api_key
+def ai_segments():
+    """Recorre la grabación por ventanas y localiza los tramos de música.
+
+    Es lo que permite encontrar dónde empieza y acaba una canción dentro de
+    una grabación larga.
+    """
+    from ai import models
+    body = validate(AiFileRequest)
+
+    def work(audio, rate):
+        segments = models.segment(audio, rate)
+        return {"segments": segments, "music": models.find_music_segments(segments)}
+
+    return _submit_audio_job("segments", body.file, work)
+
+
+@api_bp.route("/ai/enhance", methods=["POST"])
+@require_api_key
+def ai_enhance():
+    """Pasa la grabación por EnCodec y guarda el resultado como WAV nuevo."""
+    import wave
+
+    import numpy as np
+
+    from ai import models
+    body = validate(AiEnhanceRequest)
+    recorder = _engine().recorder
+
+    def work(audio, rate):
+        enhanced, out_rate = models.enhance(audio, rate, bandwidth=body.bandwidth)
+        out_name = body.file.rsplit(".", 1)[0] + "-enhanced.wav"
+        with wave.open(str(recorder.directory / out_name), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(out_rate)
+            w.writeframes((np.clip(enhanced, -1, 1) * 32767).astype("<i2").tobytes())
+        return {"file": out_name, "sample_rate": out_rate,
+                "seconds": round(len(enhanced) / out_rate, 2)}
+
+    return _submit_audio_job("enhance", body.file, work)
+
+
+@api_bp.route("/ai/cut", methods=["POST"])
+@require_api_key
+def ai_cut():
+    """Corta un tramo de una grabación y lo guarda aparte.
+
+    Pensado para quedarse con la canción que localiza /api/ai/segments.
+    """
+    import wave
+
+    import numpy as np
+
+    body = validate(AiCutRequest)
+    recorder = _engine().recorder
+    recorder.resolve(body.file)
+
+    audio, rate = recorder.read(body.file)
+    start = max(0, int(body.start * rate))
+    end = min(len(audio), int(body.end * rate))
+    if end <= start:
+        raise ValueError("El final del corte debe ser posterior al principio.")
+
+    out_name = body.file.rsplit(".", 1)[0] + f"-corte-{int(body.start)}s.wav"
+    with wave.open(str(recorder.directory / out_name), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes((np.clip(audio[start:end], -1, 1) * 32767).astype("<i2").tobytes())
+
+    return jsonify({"file": out_name, "seconds": round((end - start) / rate, 2),
+                    "message": f"Cortado {body.start:.1f}-{body.end:.1f} s en {out_name}"})

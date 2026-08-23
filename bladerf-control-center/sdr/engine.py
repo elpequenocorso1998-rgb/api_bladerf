@@ -28,6 +28,7 @@ from sdr import state as state_store
 from sdr.analyzers import build_default_analyzers
 from sdr.dsp import AMDemodulator, FMDemodulator, SpectrumAnalyzer, rssi_dbfs
 from sdr.hal import RadioBackend
+from sdr.recorder import Recorder
 from sdr.waveforms import MODE_DESCRIPTIONS, WaveformGenerator
 
 logger = logging.getLogger(__name__)
@@ -106,6 +107,10 @@ class RadioEngine:
         # Si es True, se permite emitir fuera de las bandas marcadas como
         # libres en `sdr.bandplan`. Responsabilidad del operador.
         self.tx_override_bandplan = False
+
+        # Grabador del audio demodulado. Se alimenta del mismo flujo que va
+        # al navegador, así que grabar no cuesta ninguna captura extra.
+        self.recorder = Recorder(settings_path.parent / "recordings", audio_rate)
 
     # =====================================================
     #  CICLO DE VIDA
@@ -526,6 +531,15 @@ class RadioEngine:
                     audio = self.am_demod.process(iq)
                 else:
                     audio = self.fm_demod.process(iq)
+
+                if self.recorder.active:
+                    # Se graba SIEMPRE la señal demodulada, aunque el squelch
+                    # la esté cortando o esté silenciada: el mute y el squelch
+                    # son para los altavoces, no deben mutilar la grabación.
+                    try:
+                        self.recorder.write(audio)
+                    except Exception:
+                        logger.exception("Error escribiendo la grabación")
 
                 if not self.rx_muted and self.on_audio_frame:
                     if self.current_rssi_db >= self.squelch_threshold_db:

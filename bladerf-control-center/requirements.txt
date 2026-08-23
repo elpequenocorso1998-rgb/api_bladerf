@@ -21,6 +21,17 @@ python-dotenv>=1.0,<2
 # Testing
 pytest>=8.0,<9
 
+# --- IA (modelos de Hugging Face, opcional) ---
+# Solo hacen falta para la pestaña Estudio. Sin ellos el resto de la app
+# funciona igual.
+transformers>=4.40
+torch>=2.0                 # con CUDA si quieres que vaya rápido
+soundfile>=0.12
+# OJO: NO instales torchaudio. La build disponible no es compatible con
+# torch 2.10 y su libtorchaudio.abi3.so no carga, lo que rompe EnCodec al
+# importar su procesador. Con torchaudio ausente, transformers usa soundfile
+# y todo funciona.
+
 # --- Hardware real ---
 # Los bindings de Python de BladeRF NO se instalan con pip: vienen con el
 # SDK oficial de Nuand (https://github.com/Nuand/bladeRF). Instálalos aparte

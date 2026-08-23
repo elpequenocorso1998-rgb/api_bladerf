@@ -324,6 +324,79 @@ ganancia que escribas se ignora.
 
 ---
 
+## Estudio: grabación y modelos de IA
+
+Pestaña «Estudio · IA». Graba el audio demodulado y lo procesa con modelos de
+Hugging Face que corren en la GPU local. Cierra los objetivos originales del
+proyecto: escuchar FM, mejorar el audio con un modelo y cortar una canción.
+
+### Modelos
+
+Medidos en una RTX 4080 sobre **25 s de FM real (94.9 MHz)**:
+
+| Modelo | Para qué | Carga | VRAM | Resultado real |
+|---|---|---|---|---|
+| `MIT/ast-finetuned-audioset` | Etiquetar el audio (527 clases) | ~9 s | 0,4 GB | `Music 0.617` — correcto |
+| `openai/whisper-small` | Transcribir voz | ~16 s | 0,5 GB | 9,4 s por 25 s de audio |
+| `facebook/encodec_24khz` | Limpiar/restaurar | ~8 s | 0,1 GB | +1,3 dB de SNR; 5,2 s |
+
+Se cargan de forma perezosa y se quedan en memoria: la primera llamada a cada
+modelo paga la carga, las siguientes no.
+
+### Whisper alucina sin voz — y se avisa
+
+Sobre música sin voz, Whisper devolvió con total aplomo *«Subtítulos en
+español de la Iglesia de Jesucristo…»* repetido en bucle. Es su
+comportamiento conocido con audio no hablado, y el texto inventado no se
+distingue a simple vista de uno bueno.
+
+Por eso se comprueba antes con AST si hay voz. La respuesta trae
+`speech_detected`, `speech_score` y un `warning`, y la interfaz atenúa el
+texto y muestra el aviso. Sobre la grabación de música: `speech_detected:
+false`, score 0.0097.
+
+### Encontrar y cortar una canción
+
+`POST /api/ai/segments` clasifica la grabación en ventanas de 3 s y une las
+que contienen música en tramos continuos. `POST /api/ai/cut` guarda el tramo
+elegido como WAV aparte (botón «Cortar» en cada tramo).
+
+Se aceptan como música todas las etiquetas de instrumento y género de
+AudioSet, no solo `Music`: buscar esa sola dejaría fuera casi todo lo que
+suena en una radio musical.
+
+### Endpoints
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| `GET` | `/api/rec/status` | Estado de la grabación en curso |
+| `POST` | `/api/rec/start` | `{"name":"x","max_seconds":30}` |
+| `POST` | `/api/rec/stop` | Cierra la grabación |
+| `GET` | `/api/rec/list` | Grabaciones guardadas |
+| `GET` | `/api/rec/<fichero>/audio` | Descarga el WAV |
+| `DELETE` | `/api/rec/<fichero>` | Borra una grabación |
+| `GET` | `/api/ai/models` | Modelos, dispositivo y cuáles están cargados |
+| `POST` | `/api/ai/classify` | Etiqueta el audio (AST) |
+| `POST` | `/api/ai/segments` | Localiza los tramos de música |
+| `POST` | `/api/ai/transcribe` | Transcribe (Whisper) |
+| `POST` | `/api/ai/enhance` | Limpia con EnCodec, guarda WAV nuevo |
+| `POST` | `/api/ai/cut` | `{"file":"x.wav","start":0,"end":24}` |
+| `GET` | `/api/ai/jobs/<id>` | Estado y resultado de un trabajo |
+
+Las tareas de IA responden **202** con un identificador y se resuelven en una
+cola de un solo hilo: cargar un modelo tarda demasiado para hacerlo dentro de
+la petición, y lanzarlos en paralelo solo agotaría la VRAM.
+
+### `torchaudio` está desinstalado a propósito
+
+La versión instalada no es compatible con torch 2.10 y ni siquiera importa
+(`libtorchaudio.abi3.so` no carga). Eso descarta speechbrain, demucs y
+DeepFilterNet. **Con torchaudio ausente**, transformers usa `soundfile` y
+Whisper, AST y EnCodec funcionan. Si alguien lo reinstala, EnCodec vuelve a
+romperse.
+
+---
+
 ## Emisión (TX)
 
 La BladeRF puede emitir entre 47 MHz y 6 GHz, pero **emitir donde no debes es

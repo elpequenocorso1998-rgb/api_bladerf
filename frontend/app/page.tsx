@@ -10,6 +10,7 @@ import { BandBrowser } from "@/components/BandBrowser";
 import { TxPanel } from "@/components/TxPanel";
 import { AudioPlayer } from "@/components/AudioPlayer";
 import { StationList } from "@/components/StationList";
+import { StudioPanel } from "@/components/StudioPanel";
 
 /**
  * Las pestañas existen porque hay siete paneles y todos juntos en una
@@ -21,6 +22,7 @@ const TABS = [
   { id: "rx", label: "Recepción" },
   { id: "analyze", label: "Análisis" },
   { id: "bands", label: "Bandas" },
+  { id: "studio", label: "Estudio · IA" },
   { id: "tx", label: "Emisión" },
 ] as const;
 
@@ -139,6 +141,7 @@ export default function Dashboard() {
         )}
         {tab === "analyze" && <AnalyzePanel />}
         {tab === "bands" && <BandBrowser onTuned={refresh} />}
+        {tab === "studio" && <StudioPanel />}
         {tab === "tx" && <TxPanel status={status} />}
       </div>
     </div>

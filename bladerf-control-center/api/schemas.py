@@ -94,3 +94,28 @@ class AutoGainRequest(BaseModel):
     picos de una señal modulada sin desperdiciar rango del ADC.
     """
     target_dbfs: float = Field(default=-20.0, ge=-60.0, le=-3.0)
+
+
+class RecordStartRequest(BaseModel):
+    """Arranque de una grabación."""
+    name: Optional[str] = Field(default=None, max_length=40,
+                                description="Sufijo para el nombre del fichero")
+    max_seconds: Optional[float] = Field(default=None, gt=0, le=7200,
+                                         description="Corta sola al llegar aquí")
+
+
+class AiFileRequest(BaseModel):
+    file: str = Field(..., description="Nombre de la grabación (no una ruta)")
+    language: str = Field(default="spanish", description="Idioma para Whisper")
+
+
+class AiEnhanceRequest(BaseModel):
+    file: str
+    # Menos ancho de banda comprime más: limpia más pero degrada más.
+    bandwidth: float = Field(default=6.0, ge=1.5, le=24.0)
+
+
+class AiCutRequest(BaseModel):
+    file: str
+    start: float = Field(..., ge=0)
+    end: float = Field(..., gt=0)

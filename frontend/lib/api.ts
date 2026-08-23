@@ -71,6 +71,70 @@ export interface Status {
   };
 }
 
+
+// --- Grabación e IA ---
+
+export interface RecStatus {
+  active: boolean;
+  file: string | null;
+  seconds: number;
+  sample_rate: number;
+  max_seconds: number | null;
+  meta: { freq_mhz?: number; gain_db?: number };
+}
+
+export interface Recording {
+  file: string;
+  seconds: number;
+  sample_rate: number;
+  size_kb: number;
+  modified: number;
+}
+
+export interface AiModelInfo {
+  id: string;
+  task: string;
+  description: string;
+  loaded: boolean;
+}
+
+export interface AiModels {
+  cuda: boolean;
+  device: string;
+  vram_gb: number | null;
+  models: AiModelInfo[];
+}
+
+export interface Job {
+  id: string;
+  kind: string;
+  status: "pending" | "running" | "done" | "error";
+  detail: string;
+  elapsed_s: number;
+  result: unknown;
+  error: string | null;
+}
+
+export interface Tag {
+  label: string;
+  score: number;
+}
+
+export interface MusicRun {
+  start: number;
+  end: number;
+  duration: number;
+}
+
+export interface TranscriptResult {
+  text: string;
+  /** AST no ha visto voz: Whisper inventa texto en ese caso. */
+  speech_detected: boolean | null;
+  speech_score: number | null;
+  warning: string | null;
+  chunks: { start: number; end: number; text: string }[];
+}
+
 export interface Spectrum {
   center_mhz: number;
   span_hz: number;
@@ -231,6 +295,35 @@ export const api = {
   txVolume: (volume: number) => post<{ message: string }>("/tx/volume", { volume }),
   txPlay: (file: string) => post<{ message: string }>("/tx/play", { file }),
   txPause: (pause: boolean) => post<{ message: string }>("/tx/pause", { pause }),
+
+  // --- Grabación ---
+  recStatus: () => request<RecStatus>("/rec/status"),
+  recStart: (name?: string, maxSeconds?: number) =>
+    post<RecStatus>("/rec/start", { name, max_seconds: maxSeconds }),
+  recStop: () => post<RecStatus>("/rec/stop", {}),
+  recList: () => request<{ recordings: Recording[] }>("/rec/list"),
+  recDelete: (file: string) =>
+    request<{ message: string }>(`/rec/${encodeURIComponent(file)}`, {
+      method: "DELETE",
+    }),
+  /** URL directa del WAV, para <audio src> o para descargarlo. */
+  recAudioUrl: (file: string) =>
+    `${API_BASE}/api/rec/${encodeURIComponent(file)}/audio`,
+
+  // --- IA (modelos de Hugging Face) ---
+  aiModels: () => request<AiModels>("/ai/models"),
+  aiJobs: () => request<{ jobs: Job[] }>("/ai/jobs"),
+  aiJob: (id: string) => request<Job>(`/ai/jobs/${id}`),
+  aiTranscribe: (file: string, language = "spanish") =>
+    post<Job>("/ai/transcribe", { file, language }),
+  aiClassify: (file: string) => post<Job>("/ai/classify", { file }),
+  aiSegments: (file: string) => post<Job>("/ai/segments", { file }),
+  aiEnhance: (file: string, bandwidth = 6.0) =>
+    post<Job>("/ai/enhance", { file, bandwidth }),
+  aiCut: (file: string, start: number, end: number) =>
+    post<{ file: string; seconds: number; message: string }>("/ai/cut", {
+      file, start, end,
+    }),
 };
 
 export { ApiError };
