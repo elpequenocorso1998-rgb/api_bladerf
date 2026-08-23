@@ -2,7 +2,10 @@
 Tests de integración de la API REST, contra el backend simulado — no
 requieren una BladeRF conectada, así que corren en cualquier máquina / CI.
 """
+import io
 import os
+import struct
+from pathlib import Path
 
 os.environ.setdefault("SDR_BACKEND", "simulated")
 os.environ.setdefault("SDR_API_KEY", "")
@@ -89,3 +92,75 @@ def test_api_key_enforced_when_configured(client, monkeypatch):
     assert resp.status_code == 401
     resp_ok = client.get("/api/status", headers={"X-API-Key": "s3cret"})
     assert resp_ok.status_code == 200
+
+
+def _minimal_wav_bytes() -> bytes:
+    """Cabecera RIFF/WAVE de 44 bytes con 0 bytes de datos.
+
+    El endpoint solo valida extensión, tamaño y nombre (no decodifica el
+    audio), así que basta con la estructura binaria mínima de un WAV.
+    """
+    data_size = 0
+    audio_format = 1          # PCM
+    num_channels = 1
+    sample_rate = 8000
+    bits_per_sample = 16
+    byte_rate = sample_rate * num_channels * bits_per_sample // 8
+    block_align = num_channels * bits_per_sample // 8
+    riff = b"RIFF" + struct.pack("<I", 36 + data_size) + b"WAVE"
+    fmt = b"fmt " + struct.pack(
+        "<IHHIIHH", 16, audio_format, num_channels,
+        sample_rate, byte_rate, block_align, bits_per_sample,
+    )
+    data = b"data" + struct.pack("<I", data_size)
+    return riff + fmt + data
+
+
+class TestTxUpload:
+    """POST /api/tx/upload — guarda audio para los modos TX *_audio."""
+
+    def test_upload_wav_ok_and_cleans_up(self, client):
+        wav = _minimal_wav_bytes()
+        resp = client.post(
+            "/api/tx/upload",
+            data={"file": (io.BytesIO(wav), "cancion.wav")},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 200
+        body = resp.get_json()
+        path = Path(body["path"])
+        assert path.exists()
+        try:
+            # El nombre en disco tiene el prefijo uuid y conserva el basename.
+            assert path.name.endswith("_cancion.wav")
+            assert body["name"] == path.name
+            assert body["message"].startswith("Audio guardado: ")
+        finally:
+            path.unlink(missing_ok=True)  # no dejar basura en media/
+
+    def test_upload_missing_file_field(self, client):
+        resp = client.post(
+            "/api/tx/upload",
+            data={},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 400
+        assert "file" in resp.get_json()["error"]
+
+    def test_upload_unsupported_extension(self, client):
+        resp = client.post(
+            "/api/tx/upload",
+            data={"file": (io.BytesIO(b"MZ\x00\x00"), "malware.exe")},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 400
+        assert "Extensión no soportada" in resp.get_json()["error"]
+
+    def test_upload_rejects_path_traversal(self, client):
+        resp = client.post(
+            "/api/tx/upload",
+            data={"file": (io.BytesIO(_minimal_wav_bytes()), "../../evil.mp3")},
+            content_type="multipart/form-data",
+        )
+        assert resp.status_code == 400
+        assert resp.get_json()["error"] == "Nombre de archivo no válido."

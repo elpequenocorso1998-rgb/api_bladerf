@@ -9,17 +9,65 @@ from __future__ import annotations
 import numpy as np
 from scipy.signal import butter, lfilter
 
+#: Ancho de un canal de FM comercial. La etapa intermedia del demodulador no
+#: debe bajar de aquí o se recorta la propia señal.
+FM_CHANNEL_HZ = 200_000
+
+
+def _split_decimation(sample_rate: int, audio_rate: int) -> tuple[int, int]:
+    """Reparte el diezmado total en dos etapas: IQ -> FI -> audio.
+
+    La primera etapa lleva la señal a una frecuencia intermedia que siga
+    conteniendo el canal de FM completo (>= 200 kHz); la segunda baja de ahí
+    al ritmo de audio. Devuelve (decim_iq, decim_audio) cuyo producto es el
+    diezmado total.
+    """
+    total = max(1, int(round(sample_rate / audio_rate)))
+
+    # Se busca el mayor divisor de `total` que deje la FI por encima del
+    # ancho del canal de FM.
+    best = 1
+    for d in range(1, total + 1):
+        if total % d == 0 and sample_rate / d >= FM_CHANNEL_HZ:
+            best = d
+    return best, max(1, total // best)
+
 
 class FMDemodulator:
     """Demodulador FM + de-énfasis + paso-bajo, con estado entre bloques
     (continuidad de fase y de los filtros IIR) para no producir clics
-    entre llamadas consecutivas."""
+    entre llamadas consecutivas.
 
-    def __init__(self, audio_rate: int, decim_iq: int = 5, decim_audio: int = 4,
+    IMPORTANTE — el diezmado depende del sample rate
+    ------------------------------------------------
+    La versión anterior tenía `decim_iq=5` y `decim_audio=4` fijos, o sea un
+    diezmado total de 20, y nunca miraba el sample rate de entrada. Eso solo
+    produce audio a la velocidad correcta si `sample_rate == 20 * audio_rate`,
+    que con los valores por defecto (1 Msps / 50 kHz) se cumplía **por pura
+    coincidencia**.
+
+    En cuanto se arrancaba a otro sample rate el audio salía a una velocidad
+    distinta de la anunciada: a 2 Msps se generaban 100 kHz de audio que el
+    navegador reproducía como si fueran 50 kHz, es decir, a mitad de
+    velocidad y una octava por debajo.
+
+    Ahora el diezmado se deriva de `sample_rate / audio_rate`. Se puede
+    forzar pasando `decim_iq` y `decim_audio` explícitamente.
+    """
+
+    def __init__(self, audio_rate: int, sample_rate: int | None = None,
+                 decim_iq: int | None = None, decim_audio: int | None = None,
                  deemphasis_us: float = 50.0, lpf_cutoff_hz: float = 15000.0):
         self.audio_rate = audio_rate
-        self.decim_iq = decim_iq
-        self.decim_audio = decim_audio
+        self.sample_rate = sample_rate
+
+        if decim_iq is not None and decim_audio is not None:
+            self.decim_iq, self.decim_audio = decim_iq, decim_audio
+        else:
+            self.decim_iq, self.decim_audio = _split_decimation(
+                sample_rate if sample_rate is not None else 20 * audio_rate,
+                audio_rate,
+            )
         self._last_iq = 0j
 
         nyquist = audio_rate / 2.0

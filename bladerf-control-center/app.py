@@ -18,6 +18,7 @@ import logging
 
 from flasgger import Swagger
 from flask import Flask, render_template
+from flask_cors import CORS
 from flask_socketio import SocketIO
 
 from api.routes import api_bp
@@ -36,6 +37,11 @@ logger = logging.getLogger("bladerf_control_center")
 def create_app() -> tuple[Flask, SocketIO, RadioEngine]:
     app = Flask(__name__, template_folder="web/templates", static_folder="web/static")
     app.url_map.strict_slashes = False
+
+    # El frontend de Next.js corre en otro origen (localhost:3000, dentro de
+    # Docker) y el navegador llama a esta API directamente, así que sin CORS
+    # todas las peticiones se quedan en el preflight.
+    CORS(app, resources={r"/api/*": {"origins": config.cors_origins}})
 
     swagger_config = {
         "headers": [],
@@ -98,10 +104,13 @@ def create_app() -> tuple[Flask, SocketIO, RadioEngine]:
     return app, socketio, engine
 
 
-app, socketio, radio_engine = create_app()
-
-
+# `create_app()` NO se llama a nivel de módulo: importarlo (lo hacen los
+# tests con `from app import create_app`) no debe abrir la placa ni arrancar
+# hilos. Antes esa llamada vivía fuera del `__main__` y el primer test
+# heredaba un motor ya conectado, que ocupaba la BladeRF y hacía que la
+# segunda conexión fallara con NoDevError.
 if __name__ == "__main__":
+    app, socketio, radio_engine = create_app()
     logger.info("Backend de hardware: %s", config.backend)
     logger.info("Dashboard web:  http://%s:%s/", config.host, config.port)
     logger.info("Swagger UI:     http://%s:%s/apidocs/", config.host, config.port)

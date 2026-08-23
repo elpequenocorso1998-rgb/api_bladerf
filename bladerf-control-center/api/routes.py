@@ -11,18 +11,22 @@ motor, no en la vista — así el motor se puede testear sin Flask.
 from __future__ import annotations
 
 import logging
+import os
+import re
 import threading
+import uuid
 
 from flask import Blueprint, current_app, jsonify, request
 from pydantic import BaseModel, ValidationError
 
 from api.auth import require_api_key
 from api.schemas import (
-    AgcRequest, GainRequest, MuteRequest, RxTuneRequest, SampleRateRequest,
+    AgcRequest, AutoGainRequest, GainRequest, MuteRequest, RxTuneRequest, SampleRateRequest,
     ScanRequest, SquelchRequest, TxDeviationRequest, TxModeRequest,
     TxParamsRequest, TxPauseRequest, TxPlayRequest, TxStateRequest,
     TxTuneRequest, TxVolumeRequest,
 )
+from config import BASE_DIR
 from sdr import bandplan
 from sdr.waveforms import MODE_DESCRIPTIONS
 
@@ -231,6 +235,73 @@ def tx_play():
     return jsonify({"message": "Procesando audio..."})
 
 
+# Formatos que pydub.AudioSegment.from_file sabría decodificar en el engine
+# (ver RadioEngine.load_audio_file). El whitelist evita que suban archivos
+# que el modo *_audio no podría cargar de todos modos.
+UPLOAD_AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".wma"}
+UPLOAD_MAX_BYTES = 50 * 1024 * 1024
+
+
+@api_bp.route("/tx/upload", methods=["POST"])
+@require_api_key
+def tx_upload():
+    """Sube un archivo de audio (multipart/form-data, campo "file") para
+    emitirlo después en los modos TX "fm_audio"/"am_audio".
+
+    El endpoint solo guarda el archivo bajo `media/` y devuelve su ruta
+    absoluta; el frontend la manda luego a /api/tx/play. No hay esquema
+    pydantic porque el cuerpo no es JSON, sino una subida binaria.
+    """
+    file = request.files.get("file")
+    if file is None or not file.filename:
+        return jsonify({"error": "Falta el campo 'file' (multipart/form-data)."}), 400
+
+    original_name = file.filename
+    basename = os.path.basename(original_name)
+    ext = os.path.splitext(basename)[1].lower()
+    if ext not in UPLOAD_AUDIO_EXTENSIONS:
+        return jsonify({"error": f"Extensión no soportada: {ext}. Usa mp3/wav/ogg/flac/m4a/aac/wma."}), 400
+
+    # request.content_length es el tamaño total del cuerpo multipart (el
+    # archivo + cabeceras), así que si no cabe aquí tampoco cabe en disco.
+    if request.content_length is not None and request.content_length > UPLOAD_MAX_BYTES:
+        return jsonify({"error": "Archivo demasiado grande (máx. 50 MB)."}), 400
+
+    # La sanitización es una defensa contra path traversal: aunque más abajo
+    # el nombre se antepone con un uuid y se guarda con Path (que no
+    # interpreta el nombre como ruta), no queremos ni siquiera construir un
+    # nombre en disco a partir de una cadena con "/" u "\".
+    # - "/" o "\" en el nombre original: es un intento de especificar un
+    #   directorio (../../evil.mp3), no un nombre de archivo.
+    # - Empezar por ".": archivos ocultos / nombres relativos como "..".
+    if "/" in original_name or "\\" in original_name or basename.startswith("."):
+        return jsonify({"error": "Nombre de archivo no válido."}), 400
+
+    # Solo [A-Za-z0-9._-] (lo que ya se descartaba arriba no añade riesgo,
+    # pero por ejemplo espacios y acentos rompen comandos si el archivo se
+    # referencia en un shell) y tope de 100 chars para que el nombre final
+    # (uuid hex + "_" + nombre) no estorbe en el filesystem.
+    sanitized = re.sub(r"[^A-Za-z0-9._-]", "", basename)[:100]
+    if not sanitized:
+        return jsonify({"error": "Nombre de archivo no válido."}), 400
+
+    media_dir = BASE_DIR / "media"
+    media_dir.mkdir(parents=True, exist_ok=True)
+
+    # El prefijo uuid4 garantiza que dos subidas con el mismo nombre no se
+    # pisan: cada subida queda en su propio archivo, como debe ser.
+    disk_name = f"{uuid.uuid4().hex}_{sanitized}"
+    destino = media_dir / disk_name
+    file.save(destino)
+
+    logger.info("Audio subido: %s (%d bytes)", destino, destino.stat().st_size)
+    return jsonify({
+        "message": f"Audio guardado: {disk_name}",
+        "path": str(destino),
+        "name": disk_name,
+    })
+
+
 @api_bp.route("/tx/pause", methods=["POST"])
 @require_api_key
 def tx_pause():
@@ -345,3 +416,23 @@ def band_lookup():
         "tx_allowed": allowed,
         "tx_reason": reason,
     })
+
+
+@api_bp.route("/rx/autogain", methods=["POST"])
+@require_api_key
+def rx_autogain():
+    """Ajusta solo la ganancia de RX al mejor punto de trabajo.
+
+    Busca el nivel que aprovecha el ADC sin saturar. Importa porque la
+    saturación destruye la detección de OFDM: con un 4,7 % de muestras
+    saturadas, los canales más fuertes dejaban de detectarse por completo.
+    Pero quedarse corto tampoco vale, porque falta SNR.
+
+    Requiere el AGC desactivado (POST /api/rx/agc {"enable": false}).
+    ---
+    responses:
+      200:
+        description: Ganancia elegida y traza de los pasos probados.
+    """
+    body = validate(AutoGainRequest)
+    return jsonify(_engine().auto_gain(target_dbfs=body.target_dbfs))

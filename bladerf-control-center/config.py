@@ -49,7 +49,10 @@ class Config:
     # dejar que el hardware reciba un valor arbitrario.
     freq_min_mhz: float = float(os.getenv("SDR_FREQ_MIN_MHZ", "47"))
     freq_max_mhz: float = float(os.getenv("SDR_FREQ_MAX_MHZ", "6000"))
-    gain_min_db: int = int(os.getenv("SDR_GAIN_MIN", "0"))
+    # El rango de ganancia de RX del AD9361 en la BladeRF 2.0 es [-15, 60] dB.
+    # Estaba fijado a 0 como mínimo, lo que impedía bajar lo suficiente en
+    # emisoras locales muy fuertes: a 0 dB todavía saturaban los picos.
+    gain_min_db: int = int(os.getenv("SDR_GAIN_MIN", "-15"))
     gain_max_db: int = int(os.getenv("SDR_GAIN_MAX", "60"))
     tx_default_enabled: bool = _bool_env("SDR_TX_DEFAULT_ENABLED", False)
 
@@ -80,6 +83,11 @@ class Config:
     # Si se define, todas las rutas /api/* exigen la cabecera X-API-Key.
     # Déjalo vacío solo en redes de laboratorio de confianza.
     api_key: str = os.getenv("SDR_API_KEY", "")
+
+    # Orígenes permitidos por CORS. El frontend de Next.js vive en otro
+    # puerto, así que necesita estar aquí para que el navegador no bloquee
+    # las llamadas a /api/*.
+    cors_origins: str = os.getenv("SDR_CORS_ORIGINS", "*")
 
     # --- Persistencia ---
     settings_path: Path = BASE_DIR / "data" / "settings.json"

@@ -15,9 +15,20 @@ venv/
 
 # --- Estado en ejecución ---
 bladerf-control-center/data/settings.json
+# Audio subido vía /api/tx/upload para emitir en los modos TX *_audio
+bladerf-control-center/media/
 
 # --- Capturas IQ (pesan mucho) ---
 *.iq
 *.sigmf-data
 *.bladerf
 captures/
+
+# --- Artefactos del Makefile ---
+.backend.pid
+.backend.log
+
+# --- Frontend ---
+frontend/node_modules/
+frontend/.next/
+frontend/next-env.d.ts

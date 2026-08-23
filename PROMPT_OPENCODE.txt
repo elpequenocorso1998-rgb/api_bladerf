@@ -1,0 +1,364 @@
+================================================================================
+PROMPT DE CONTINUACIÓN PARA OPENCODE — proyecto receptorFM
+================================================================================
+
+Cómo usar este fichero:
+
+    cd /home/javi/Desktop/receptorfm
+    opencode run -m vllm/Qwen3.6-27B-FP8 --auto "$(cat PROMPT_OPENCODE.txt)"
+
+O ábrelo en la TUI de opencode y pega el contenido. Trabaja SIEMPRE desde la
+raíz del repo: /home/javi/Desktop/receptorfm
+
+
+================================================================================
+1. QUÉ ES ESTE PROYECTO
+================================================================================
+
+Un receptor y analizador de espectro por software sobre una BladeRF 2.0 micro
+xA9 (SDR de Nuand, 47 MHz – 6 GHz, conectada por USB 3.0).
+
+Tiene dos partes:
+
+  A) BACKEND (Python, Flask + Socket.IO) en bladerf-control-center/
+     Corre EN EL HOST (no en Docker) porque necesita acceso USB a la placa.
+     Escucha en el puerto 5000. Ya funciona y está probado.
+
+  B) FRONTEND (Next.js 15 + React 19 + TypeScript) en frontend/
+     Corre EN DOCKER, puerto 3000. Ya funciona: no lo rompas.
+
+El backend YA FUNCIONA y tiene 48 tests en verde (40 + 8 de hardware).
+No lo rompas.
+
+
+================================================================================
+2. ESTADO ACTUAL — QUÉ ESTÁ HECHO Y QUÉ NO
+================================================================================
+
+HECHO Y FUNCIONANDO (no hay que tocarlo):
+  [x] Backend completo con API REST + Swagger en /apidocs/
+  [x] Detección de estándares OFDM (DVB-T, DAB+, LTE, 5G NR, WiFi)
+      Probado sobre el aire: identifica un múltiplex DVB-T real en el
+      canal 26 (514 MHz) con 0,0 % de error en la separación de portadoras.
+  [x] Plan de bandas con permisos de emisión (sdr/bandplan.py)
+  [x] CORS habilitado para que el frontend pueda llamar a la API
+  [x] 48 tests de backend (8 de ellos contra la placa física)
+  [x] Makefile con `make run`
+  [x] Dockerfile + docker-compose.yml del frontend
+
+FRONTEND — TAMBIÉN HECHO Y FUNCIONANDO:
+  [x] Compila, pasa tests y corre en Docker (39 tests de frontend en verde)
+  [x] lib/api.ts ............... cliente tipado de TODA la API
+  [x] lib/usePolling.ts ........ sondeo encadenado + refresh() manual
+  [x] lib/useAudio.ts .......... audio por Socket.IO con Web Audio
+  [x] app/page.tsx ............. dashboard con pestañas y atajos 1-4
+  [x] components/SpectrumChart.tsx . espectro + cascada INTERACTIVOS:
+          clic para sintonizar, rueda para desplazar (Shift = 1 MHz),
+          lectura al pasar el cursor, marcador de pico, peak hold,
+          línea de squelch
+  [x] components/{ControlPanel,AnalyzePanel,BandBrowser,TxPanel,
+                  AudioPlayer,StationList}.tsx
+
+ESTADO GLOBAL: 40 tests de backend + 8 de hardware + 39 de frontend, todos
+en verde. La app funciona de punta a punta contra la placa real.
+
+IDEAS SI QUIERES SEGUIR MEJORANDO (ninguna es urgente):
+  [ ] Guardar marcadores/favoritos de frecuencia (localStorage)
+  [ ] Grabar IQ a fichero desde la interfaz (endpoint nuevo en el backend)
+  [ ] Demodulación de RDS: mostrar el nombre de la emisora de FM
+      (el backend ya tiene el audio; falta la rama de 57 kHz)
+  [ ] Modo oscuro/claro (ahora solo oscuro)
+  [ ] Historial del análisis: guardar las detecciones con su hora
+  [ ] Arrastrar sobre el espectro para seleccionar y hacer zoom
+
+================================================================================
+3. ARRANQUE RÁPIDO — COMPRUEBA QUE TODO VIVE ANTES DE TOCAR NADA
+================================================================================
+
+    cd /home/javi/Desktop/receptorfm
+
+    # 1. ¿Está la placa en USB 3.0? (si dice High en vez de Super, el
+    #    streaming fallará: hay que cambiar cable Y puerto)
+    make check
+
+    # 2. Arranca solo el backend
+    make backend
+    curl http://localhost:5000/api/health          # -> {"status":"ok"}
+    curl http://localhost:5000/api/status | python -m json.tool
+
+    # 3. Tests del backend (deben pasar TODOS)
+    make test                                       # 40 sin hardware
+    make test-hw                                    # 8 contra la placa
+
+    # 4. Levanta todo
+    make run
+
+Si `make test` falla ANTES de que toques nada, para y avisa: algo del entorno
+está roto y no es culpa de tus cambios.
+
+
+================================================================================
+4. ARQUITECTURA — POR QUÉ ESTÁ ASÍ
+================================================================================
+
+    Navegador (host)
+        |
+        |-- http://localhost:3000 ---> Frontend Next.js (DOCKER)
+        |
+        '-- http://localhost:5000 ---> Backend Flask (HOST) --USB--> BladeRF
+
+CLAVE: el navegador llama al backend DIRECTAMENTE. Las peticiones NO pasan por
+el servidor de Next.js. Por eso:
+  - El backend tiene CORS habilitado para /api/*
+  - El contenedor del frontend no necesita alcanzar al backend
+  - Si NEXT_PUBLIC_API_URL está VACÍA (lo normal), el cliente deriva la URL
+    del host de la página: abrirlo por IP desde otro equipo funciona solo.
+    Si la fijas, se incrusta en el BUILD y hay que RECONSTRUIR la imagen.
+
+POR QUÉ EL BACKEND NO VA EN DOCKER: necesita acceso USB directo. Pasar el
+dispositivo con --device se rompe cada vez que la placa se reenumera, cosa que
+pasa al cambiar de sample rate. NO INTENTES METERLO EN DOCKER.
+
+Estructura:
+
+    receptorfm/
+    ├── Makefile                    <- `make run` levanta todo
+    ├── docker-compose.yml          <- SOLO el frontend
+    ├── README.md                   <- documentación de uso y de la API
+    ├── CLAUDE.md                   <- contexto del hardware, trampas
+    ├── PROMPT_OPENCODE.txt         <- este fichero
+    ├── bladerf-control-center/     <- BACKEND (ya funciona)
+    │   ├── app.py                  <- punto de entrada Flask
+    │   ├── config.py               <- todo por variables de entorno
+    │   ├── api/routes.py           <- endpoints REST
+    │   ├── api/schemas.py          <- validación pydantic
+    │   ├── realtime/socket_events.py <- WebSocket (espectro y audio)
+    │   ├── sdr/hal.py              <- backends: BladeRF real y simulado
+    │   ├── sdr/engine.py           <- motor: hilos, estado
+    │   ├── sdr/dsp.py              <- demodulación FM/AM, espectro
+    │   ├── sdr/bandplan.py         <- bandas y permisos de TX
+    │   ├── sdr/analyzers/          <- detección de estándares
+    │   └── tests/                  <- 44 tests
+    └── frontend/                   <- FRONTEND (tu trabajo)
+        ├── Dockerfile
+        ├── package.json
+        ├── app/{layout,page}.tsx, globals.css
+        ├── components/*.tsx
+        └── lib/{api.ts,usePolling.ts}
+
+
+================================================================================
+5. LA API DEL BACKEND (lo que puedes llamar desde el frontend)
+================================================================================
+
+Base: http://localhost:5000/api
+Todo está tipado en frontend/lib/api.ts — ÚSALO, no hagas fetch a pelo.
+
+GET  /health                      -> {"status":"ok"}
+GET  /status                      -> estado completo (ver interface Status)
+GET  /rx/spectrum                 -> PSD: {center_mhz, span_hz, power_db[]}
+GET  /analyze                     -> identifica el estándar sintonizado
+GET  /bands                       -> lista de bandas
+GET  /bands/channels?band=NOMBRE  -> canales de una banda
+GET  /bands/lookup?freq_mhz=514   -> a qué banda pertenece + si se puede TX
+GET  /rx/discovered               -> emisoras encontradas por el escáner
+
+POST /rx/tune          {"freq": 94.9}          (MHz)
+POST /rx/gain          {"gain": 45}            (dB)
+POST /rx/agc           {"enable": false}
+POST /rx/sample_rate   {"sample_rate": 2000000}
+POST /rx/squelch       {"threshold": -45}
+POST /rx/mute          {"mute": true}
+POST /rx/scan          {"enable":true,"min_mhz":88,"max_mhz":108,"step_mhz":0.1}
+
+POST /tx/tune          {"freq": 433.5}   <- puede devolver 400 (ver abajo)
+POST /tx/state         {"enable": true}
+POST /tx/gain          {"gain": 20}
+POST /tx/mode          {"mode": "fm_audio"}
+POST /tx/play          {"file": "cancion.mp3"}
+POST /tx/deviation     {"deviation": 75000}
+POST /tx/volume        {"volume": 1.0}
+POST /tx/pause         {"pause": true}
+
+ERRORES: los 400 devuelven {"error": "mensaje explicativo"}. Ese mensaje está
+escrito para leerse tal cual: MUÉSTRALO al usuario, no lo sustituyas por un
+"error genérico". Ejemplo real al intentar emitir en FM comercial:
+
+  {"error": "TX bloqueado: 94.9000 MHz cae en «Broadcast FM» (WFM), donde
+             emitir sin licencia es ilegal y puede interferir servicios en uso."}
+
+WEBSOCKET (Socket.IO, mismo puerto 5000): el backend emite eventos
+`spectrum`, `status`, `audio` y `station_found`. Mira
+bladerf-control-center/realtime/socket_events.py para los nombres y el
+formato exactos ANTES de usarlos.
+
+
+================================================================================
+6. TUS TAREAS, EN ORDEN
+================================================================================
+
+--------------------------------------------------------------------------------
+TAREA 1 (CRÍTICA, HAZLA PRIMERO): que el frontend compile y arranque
+--------------------------------------------------------------------------------
+El código del frontend está escrito pero NUNCA se ha ejecutado. Seguro que hay
+errores de TypeScript, imports que faltan o fallos de build.
+
+    cd frontend
+    npm install
+    npx tsc --noEmit          # errores de tipos
+    npm run build             # build de producción
+    npm run dev               # arranca en :3000
+
+Arregla TODO lo que salga hasta que `npm run build` termine limpio. Errores
+que probablemente aparezcan:
+  - Falta next-env.d.ts (lo genera Next solo al primer build)
+  - Warnings de `useEffect` con dependencias incompletas
+  - En ControlPanel.tsx hay un <select> con `value={undefined}` y
+    `defaultValue=""` a la vez: React se queja. Arréglalo con un estado propio.
+  - `usePolling` se llama con dependencias que cambian de identidad.
+
+Cuando compile, comprueba en el navegador que:
+  - Se ve el espectro moviéndose (el backend tiene que estar arriba)
+  - La cabecera muestra frecuencia y RSSI reales
+  - Sintonizar 94.9 cambia el espectro
+  - "Identificar estándar" devuelve algo
+
+LUEGO comprueba que funciona en Docker:
+    make run
+    # abre http://localhost:3000
+
+--------------------------------------------------------------------------------
+TAREA 2: panel de TX (frontend/components/TxPanel.tsx)
+--------------------------------------------------------------------------------
+Crea el componente y móntalo en app/page.tsx con className="panel col-6".
+
+Debe tener: frecuencia TX, ganancia, selector de modo (los modos vienen en
+status.tx_parameters.available_modes), botón de emitir/parar, y desviación FM.
+
+IMPORTANTÍSIMO — SEGURIDAD:
+  - Antes de dejar emitir, llama a api.lookup(freq) y muestra si tx_allowed.
+  - Si tx_allowed es false, PINTA EL AVISO EN ROJO y deshabilita el botón.
+  - Si el backend devuelve 400, muestra el mensaje TAL CUAL.
+  - Añade un aviso visible: "Emitir sin licencia es ilegal. Usa siempre una
+    antena o carga adecuada: emitir sin ella puede dañar la etapa de salida."
+  - NO añadas ningún botón que salte el plan de bandas. Esa decisión es del
+    operador y se hace con la variable SDR_TX_OVERRIDE_BANDPLAN, no desde la UI.
+
+--------------------------------------------------------------------------------
+TAREA 3: audio en el navegador
+--------------------------------------------------------------------------------
+El backend emite audio demodulado por WebSocket. Hay que reproducirlo.
+
+  1. npm install socket.io-client
+  2. Lee realtime/socket_events.py para ver el formato exacto del evento.
+  3. Crea lib/useAudio.ts con la Web Audio API (AudioContext + AudioWorklet o
+     un ScriptProcessor sencillo si te resulta más fácil).
+  4. Componente AudioPlayer.tsx: botón play/pausa, control de volumen,
+     indicador de si el squelch está cortando.
+
+OJO con el sample rate: el audio sale a 50000 Hz (config SDR_AUDIO_RATE). El
+AudioContext del navegador suele ir a 44100 o 48000, así que hay que
+remuestrear o crear el contexto con sampleRate: 50000. Si no lo haces, el
+audio suena a velocidad equivocada — es exactamente el bug que ya tuvo el
+backend con el diezmado fijo.
+
+--------------------------------------------------------------------------------
+TAREA 4: emisoras encontradas
+--------------------------------------------------------------------------------
+Componente StationList.tsx que sondee api.discovered() cada 2 s y liste las
+emisoras con su RSSI. Al pulsar una, sintonizarla. Botón para limpiar la lista
+(endpoint DELETE /api/rx/discovered si existe; si no, míralo en routes.py).
+
+--------------------------------------------------------------------------------
+TAREA 5: tests del frontend
+--------------------------------------------------------------------------------
+    npm install -D vitest @testing-library/react @testing-library/jest-dom jsdom
+
+Testea al menos: que lib/api.ts construye bien las URLs, que ApiError propaga
+el mensaje del backend, y que los componentes renderizan sin datos (null) sin
+petar.
+
+
+================================================================================
+7. REGLAS QUE NO PUEDES SALTARTE
+================================================================================
+
+1. NO ROMPAS EL BACKEND. Antes y después de tocar Python: `make test`.
+   Si tu cambio pone un test en rojo, arréglalo antes de seguir.
+
+2. NO METAS EL BACKEND EN DOCKER. Necesita USB directo. Ya se decidió.
+
+3. NO COMMITEES SECRETOS. opencode.json tiene una API key en texto plano y
+   está en .gitignore. NO lo quites de ahí. NO copies la clave a ningún sitio.
+   Antes de commitear, comprueba que el valor de la apiKey no aparece:
+       git diff --cached | grep -F "$(python3 -c "import json;print(json.load(open('opencode.json'))['provider']['vllm']['options']['apiKey'])")"
+   Debe salir vacío.
+
+4. NO INVENTES DATOS DE RADIO. Frecuencias, secuencias y parámetros de
+   estándares: o los derivas de una fórmula del estándar, o los dejas. Un LLM
+   ya alucinó aquí la tabla de bloques DAB+ (se inventó un ráster uniforme de
+   1 MHz; el real usa 1,712 MHz con saltos). Si no estás seguro, NO lo pongas.
+
+5. ESCRIBE EN ESPAÑOL. Comentarios, mensajes de commit y textos de la interfaz
+   en español, como todo el repo. El código (identificadores) en inglés.
+
+6. COMENTA EL PORQUÉ, NO EL QUÉ. Mira el estilo del código existente: los
+   comentarios explican decisiones y trampas, no narran lo que hace la línea
+   siguiente.
+
+7. PRUEBA DE VERDAD ANTES DE DECIR QUE FUNCIONA. "Debería funcionar" no vale.
+   Ejecuta el build, abre el navegador, mira que el espectro se mueve.
+
+8. SI ALGO NO SE PUEDE HACER, DILO. No lo dejes a medias fingiendo que está.
+
+
+================================================================================
+8. TRAMPAS DEL HARDWARE (ya costaron horas — no las repitas)
+================================================================================
+
+- get_pll_lock_state() devuelve False y ESO ES NORMAL. Informa del ADF4002, el
+  PLL de referencia EXTERNA, que está apagado cuando se usa el VCTCXO interno.
+  Una sesión anterior dio la placa por averiada por esto. No lo estaba.
+
+- Si el streaming falla: mira get_device_speed(). Si dice High, estás en
+  USB 2.0 y va a fallar siempre. Cambia cable Y puerto. `make check` lo mira.
+
+- GainMode.Default ES SlowAttack_AGC. Con AGC activo, set_gain() no hace nada.
+  Para ganancia manual hay que poner GainMode.Manual explícitamente.
+
+- La ganancia solo se latchea con el módulo habilitado: set_gain() antes de
+  enable_module() no se aplica y la lectura de vuelta miente.
+
+- SATURACIÓN: un 4,7 % de muestras saturadas destruye la detección de OFDM.
+  Los canales MÁS FUERTES son los que fallan. Ante una detección negativa, lo
+  primero que hay que mirar es clipping_fraction.
+
+- Tras cambiar frecuencia o ganancia hay que descartar unos bloques: el
+  primero sale con el ajuste anterior.
+
+- El diezmado del demodulador FM depende del sample rate. Ya se arregló, pero
+  si tocas dsp.py, comprueba que sample_rate/(decim_iq*decim_audio) sigue
+  dando audio_rate.
+
+- pkill -f <patrón> mata la propia shell. Usa pkill -x.
+
+
+================================================================================
+9. CÓMO SABER QUE HAS TERMINADO
+================================================================================
+
+    make test        -> 36 pasan
+    make test-hw     -> 8 pasan (con la placa conectada)
+    make run         -> backend :5000 y frontend :3000 arriba
+
+Y en el navegador, en http://localhost:3000:
+    [ ] El espectro y la cascada se mueven en tiempo real
+    [ ] Cabecera con frecuencia, RSSI y ganancia reales
+    [ ] Sintonizar 94.9 MHz cambia lo que se ve
+    [ ] Sintonizar 514 MHz a 9142857 Msps y pulsar "Identificar estándar"
+        devuelve "DVB-T 8K" con ~0 % de error   <- LA PRUEBA DE FUEGO
+    [ ] El plan de bandas lista bandas y canales, y al pulsar uno sintoniza
+    [ ] El panel de TX bloquea 94.9 MHz y permite 433.5 MHz
+    [ ] Se oye la radio
+
+================================================================================

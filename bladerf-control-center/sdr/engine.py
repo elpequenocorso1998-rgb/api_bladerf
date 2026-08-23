@@ -76,7 +76,7 @@ class RadioEngine:
         self.discovered_stations: dict[float, float] = {}
 
         self.waveform = WaveformGenerator(sample_rate, audio_rate)
-        self.fm_demod = FMDemodulator(audio_rate)
+        self.fm_demod = FMDemodulator(audio_rate, sample_rate)
         self.am_demod = AMDemodulator(audio_rate, decim=sample_rate // audio_rate)
         self.spectrum = SpectrumAnalyzer(fft_size=1024)
 
@@ -249,7 +249,7 @@ class RadioEngine:
         with self._lock:
             effective = int(self.backend.set_sample_rate(int(sample_rate)))
             self.sample_rate = effective
-            self.fm_demod = FMDemodulator(self.audio_rate)
+            self.fm_demod = FMDemodulator(self.audio_rate, effective)
             self.am_demod = AMDemodulator(
                 self.audio_rate, decim=max(1, effective // self.audio_rate))
             with self._snapshot_lock:
@@ -267,6 +267,96 @@ class RadioEngine:
             return np.empty(0, dtype=np.complex64)
         iq = np.concatenate(blocks)
         return iq[-max_samples:] if len(iq) > max_samples else iq
+
+    def auto_gain(self, target_dbfs: float = -20.0,
+                  max_clipping: float = 0.001) -> dict:
+        """Busca la ganancia de RX que mejor aprovecha el ADC.
+
+        Existe por un fallo medido en hardware: con la señal saturada, la
+        autocorrelación del prefijo cíclico deja de encontrar nada, así que
+        los canales MÁS fuertes eran justo los que no se detectaban. Un 4,7 %
+        de muestras saturadas bastaba. Pero quedarse corto de ganancia tampoco
+        vale: a 20 dB faltaba SNR y tampoco se detectaba. El punto bueno es
+        una ventana estrecha, y encontrarla a mano es incómodo.
+
+        Estrategia: bajar primero hasta que no haya saturación (la saturación
+        es descalificatoria, no negociable) y después acercarse a
+        `target_dbfs` en pasos proporcionales al error, ya que la ganancia del
+        AD9361 es aproximadamente lineal en dB.
+        """
+        from sdr.analyzers.standards import clipping_fraction
+
+        # El AGC vive en el backend, no en el motor: con el AGC activo el
+        # AD9361 decide la ganancia y set_gain() no hace nada, así que este
+        # ajuste no tendría ningún efecto.
+        if getattr(self.backend, "rx_agc", False):
+            return {"error": "Desactiva el AGC antes de ajustar la ganancia a mano."}
+
+        history: list[dict] = []
+        gain = self.rx_gain_db
+
+        for _ in range(8):
+            self.set_rx_gain(gain)
+            # Tras cambiar la ganancia hay que dejar pasar bloques: el primero
+            # todavía sale con el ajuste anterior.
+            self._drain_snapshot(blocks=6)
+            iq = self.get_snapshot(200_000)
+            if len(iq) < 4096:
+                return {"error": "No hay muestras suficientes; deja el RX activo un momento."}
+
+            clip = clipping_fraction(iq)
+            power = float(np.mean(np.abs(iq) ** 2))
+            level = 10.0 * np.log10(power + 1e-20)
+            history.append({"gain_db": gain, "level_dbfs": round(level, 2),
+                            "clipping": round(clip, 5)})
+
+            # La ganancia del AD9361 es aproximadamente lineal en dB, así que
+            # el error de nivel en dB sirve directamente como paso. Se acota a
+            # +-20 dB por iteración para no rebotar de un extremo al otro: la
+            # primera versión escalaba el paso con la saturación y saltaba de
+            # 60 dB a 0 de una vez.
+            error = target_dbfs - level
+            step = int(round(max(-20.0, min(20.0, error))))
+
+            if clip > max_clipping:
+                # Saturando: hay que bajar sí o sí, y al menos 6 dB, aunque el
+                # nivel medio parezca correcto. Con la señal recortada la
+                # media engaña: son los picos los que se salen de escala.
+                step = min(step, -6)
+            elif abs(error) <= 2.0:
+                break
+
+            nxt = self._clamp_gain(gain + step)
+
+            if nxt == gain:
+                break
+            gain = nxt
+
+        return {
+            "gain_db": self.rx_gain_db,
+            "target_dbfs": target_dbfs,
+            "steps": history,
+            "message": (
+                f"Ganancia ajustada a {self.rx_gain_db} dB "
+                f"(nivel {history[-1]['level_dbfs']} dBFS, "
+                f"saturación {history[-1]['clipping'] * 100:.2f} %)"
+            ),
+        }
+
+    def _drain_snapshot(self, blocks: int = 6) -> None:
+        """Descarta los bloques ya capturados y espera a que lleguen otros.
+
+        Necesario tras cambiar frecuencia o ganancia: la instantánea todavía
+        contiene muestras tomadas con el ajuste anterior.
+        """
+        with self._snapshot_lock:
+            self._snapshot.clear()
+        deadline = time.time() + 2.0
+        while time.time() < deadline:
+            with self._snapshot_lock:
+                if len(self._snapshot) >= blocks:
+                    return
+            time.sleep(0.02)
 
     def analyze_signal(self, max_samples: int = 1_000_000) -> dict:
         """Pasa la instantánea actual por todos los analizadores."""

@@ -45,11 +45,14 @@ def register_socket_events(socketio: SocketIO, engine: RadioEngine) -> None:
         logger.info("Cliente WebSocket desconectado.")
 
     def _push_spectrum(psd_db: np.ndarray, rssi_db: float) -> None:
+        # Paridad REST/WS: mismos campos que /api/rx/spectrum para que el cliente pueda intercambiar ambos.
         socketio.emit("spectrum", {
             "power_db": psd_db.round(1).tolist(),
             "rssi_db": round(rssi_db, 2),
             "squelch_db": engine.squelch_threshold_db,
             "center_mhz": round(engine.rx_freq_hz / 1e6, 4),
+            "span_hz": int(engine.sample_rate),
+            "bins": len(psd_db),
         })
 
     def _push_status(status: dict) -> None:

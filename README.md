@@ -13,6 +13,7 @@ del aire con un error de separación entre subportadoras del **0,0 %**.
 
 - [Puesta en marcha](#puesta-en-marcha)
 - [Cómo lanzarlo](#cómo-lanzarlo)
+- [Frontend (Next.js)](#frontend-nextjs)
 - [API REST](#api-rest)
 - [Análisis de señal: cómo funciona](#análisis-de-señal-cómo-funciona)
 - [Emisión (TX)](#emisión-tx)
@@ -69,7 +70,7 @@ Una vez arrancado:
 
 | Qué                | Dónde                          |
 |--------------------|--------------------------------|
-| Dashboard web      | http://127.0.0.1:5000/         |
+| Dashboard clásico  | http://127.0.0.1:5000/         |
 | Swagger UI         | http://127.0.0.1:5000/apidocs/ |
 | Health check       | http://127.0.0.1:5000/api/health |
 
@@ -125,6 +126,88 @@ Respuesta real obtenida con este comando:
 
 ---
 
+## Frontend (Next.js)
+
+La interfaz actual vive en `frontend/`: una aplicación **Next.js 15 + React
+19** que llama al backend **directamente desde el navegador** — el contenedor
+Docker solo sirve la app, no hace de proxy (por eso el backend habilita CORS
+en `/api/*`). El backend sigue sirviendo su dashboard clásico en
+`http://localhost:5000/`, y ese sigue funcionando en paralelo.
+
+Para levantar todo junto:
+
+```bash
+make run       # backend (host) + frontend (Docker) → http://localhost:3000
+make status    # comprueba que ambos están arriba
+make stop      # para todo
+```
+
+`make run` hace un `docker compose up -d --build`. Solo el frontend va en
+Docker: el backend necesita acceso USB directo a la BladeRF, y pasar el
+dispositivo a un contenedor se rompe cada vez que la placa se reenumera
+(que es justo lo que pasa al cambiar de sample rate).
+
+### Paneles
+
+| Panel                | Qué hace                                                                                                                                     |
+|----------------------|----------------------------------------------------------------------------------------------------------------------------------------------|
+| Espectro + cascada   | PSD e histórico en `<canvas>`, refresco cada 250 ms. **Clic para sintonizar**, rueda para desplazar (Shift = 1 MHz), lectura de frecuencia y nivel al pasar el cursor, marcador de pico, línea de squelch y retención de pico |
+| Control de recepción | Frecuencia, ganancia manual o AGC, sample rate con presets por estándar (FM, DVB-T, DAB+, LTE, WiFi), squelch, mute y escáner FM (88–108 MHz) |
+| Análisis de señal    | Identifica el estándar de lo sintonizado (OFDM) con el error (%) de la separación entre subportadoras respecto al estándar                    |
+| Plan de bandas       | Banda → canal → clic y sintoniza; muestra si en la banda elegida el TX está permitido o bloqueado                                             |
+| Emisión (TX)         | Frecuencia con verificación de banda obligatoria antes de emitir, ganancia TX, modo, desviación FM y aviso legal permanente                   |
+| Audio RX             | Reproducir/pausar el audio demodulado que llega por Socket.IO, con volumen, nivel (dBFS) y estado de squelch                                  |
+| Emisoras encontradas | Lo que ha encontrado el escáner, ordenado por RSSI; clic sintoniza y «Limpiar lista»                                                          |
+
+### Configuración
+
+`NEXT_PUBLIC_API_URL` — la URL a la que el navegador llama al backend. Por
+defecto: `http://localhost:5000`.
+
+Es un **build-arg**, no una variable en tiempo de ejecución: por el prefijo
+`NEXT_PUBLIC_`, Next.js incrusta el valor en el bundle JS en el momento del
+build. Cambiarla **exige reconstruir la imagen**; reiniciar el contenedor no
+cambia nada:
+
+```bash
+NEXT_PUBLIC_API_URL=http://192.168.1.50:5000 make run
+```
+
+Hay que fijarla cuando el dashboard se abre desde otra máquina: desde allí,
+`localhost` es esa otra máquina, no el host de la SDR.
+
+### Desarrollo
+
+Sin Docker, directamente en el host:
+
+```bash
+cd frontend
+npm install
+npm run dev     # servidor de desarrollo en :3000 (con recarga en caliente)
+npm test        # vitest
+npm run build   # build de producción (lo que corre en la imagen Docker)
+```
+
+`npm run dev` habla con el backend en `http://localhost:5000` si este está
+arrancado en el mismo host.
+
+### Solución de problemas
+
+- **«No llega audio»** en Audio RX. Con el mute activo el backend no emite
+  frames de audio en absoluto (ni siquiera ceros), así que el volumen no va a
+  traerlo de vuelta. Revisa «Silenciar» en el panel de control de recepción
+  (Audio RX muestra un aviso mientras el mute está activo) y el estado de
+  squelch: «squelch: sin señal» quiere decir que el nivel está por debajo del
+  umbral — baja el squelch o sube la ganancia.
+- **«sin conexión» en la cabecera**: el backend no está arriba o el navegador
+  no alcanza `NEXT_PUBLIC_API_URL`. Desde el host:
+  `curl http://localhost:5000/api/health`.
+- **El contenedor no necesita alcanzar al backend.** Quien llama es el
+  navegador, no el contenedor. Si la página carga pero no hay datos, el
+  problema está entre navegador y backend, no en el contenedor.
+
+---
+
 ## API REST
 
 Todo está documentado en Swagger (`/apidocs/`). Resumen:
@@ -143,6 +226,7 @@ Todo está documentado en Swagger (`/apidocs/`). Resumen:
 |---|---|---|
 | `POST` | `/api/rx/tune` | `{"freq": 514.0}` — MHz |
 | `POST` | `/api/rx/gain` | `{"gain": 35}` — dB |
+| `POST` | `/api/rx/autogain` | `{}` o `{"target_dbfs": -20}` — busca la ganancia óptima |
 | `POST` | `/api/rx/agc` | `{"enable": false}` |
 | `POST` | `/api/rx/sample_rate` | `{"sample_rate": 9142857}` |
 | `POST` | `/api/rx/squelch` | `{"threshold": -45}` |
@@ -219,6 +303,27 @@ ganancia.
 
 ---
 
+### Ganancia automática
+
+`POST /api/rx/autogain` (botón «Ganancia automática» en la pestaña Recepción)
+busca el nivel que mejor aprovecha el ADC sin saturar.
+
+Existe porque acertar a mano es incómodo y fallar es silencioso: pasarse
+satura y el análisis deja de ver las señales *más fuertes*; quedarse corto
+deja sin SNR. La ventana buena es estrecha. Ejemplo real sobre una emisora
+local partiendo de 60 dB:
+
+| Paso | Ganancia | Nivel | Saturación |
+|------|----------|-------|------------|
+| 1 | 60 dB | −2,97 dBFS | 4,30 % |
+| 2 | 43 dB | −14,00 dBFS | 0,18 % |
+| 3 | **37 dB** | **−20,03 dBFS** | **0,00 %** |
+
+Requiere el AGC desactivado: con el AGC activo manda el AD9361 y cualquier
+ganancia que escribas se ignora.
+
+---
+
 ## Emisión (TX)
 
 La BladeRF puede emitir entre 47 MHz y 6 GHz, pero **emitir donde no debes es
@@ -287,7 +392,10 @@ receptorfm/
 │   │       ├── ofdm.py         Estimación ciega de parámetros OFDM
 │   │       └── standards.py    DVB-T / DAB+ / LTE / 5G NR / WiFi
 │   ├── tests/                  44 tests, incluidos los de hardware real
-│   └── web/                    Dashboard
+│   └── web/                    Dashboard clásico (servido por Flask)
+├── frontend/                   Frontend Next.js: paneles, cliente de API, Dockerfile
+├── docker-compose.yml          Frontend en Docker (puerto 3000); el backend no va
+├── Makefile                    make run / status / stop (backend en host + Docker)
 ├── docs/research/              Informes técnicos generados con subagentes
 ├── legacy/                     Scripts originales de junio (API antigua)
 ├── tools/qwen_subagents.py     Orquestador de subagentes vía LiteLLM
@@ -297,6 +405,26 @@ receptorfm/
 
 > `opencode.json` está en `.gitignore` porque contiene una API key en texto
 > plano. Si lo necesitas, copia `opencode.example.json` y rellena las variables.
+
+---
+
+### Acceso desde otro equipo
+
+El frontend deriva la URL del backend del host desde el que se carga la
+página, así que abrirlo en `http://192.168.1.50:3000` llama a
+`http://192.168.1.50:5000` sin reconstruir nada.
+
+Solo hay que fijar `NEXT_PUBLIC_API_URL` si el backend vive en otra máquina o
+en otro puerto que el frontend — y entonces hay que **reconstruir la imagen**,
+porque las variables `NEXT_PUBLIC_*` se incrustan en el bundle durante el
+build:
+
+```bash
+NEXT_PUBLIC_API_URL=http://192.168.1.50:5000 make run
+```
+
+Si la interfaz carga pero ninguna llamada funciona, el aviso rojo de la parte
+superior dice exactamente a qué URL está llamando.
 
 ---
 
@@ -316,3 +444,7 @@ Todos verificados sobre la placa real, no deducidos leyendo el código.
 | 8 | Falso positivo de OFDM sobre FM | Declaraba «5G NR» sobre una emisora comercial | Validar el pico por **prominencia local** |
 | 9 | `Ncp` deducido de la altura del pico | Sesgado a la baja: 158 donde el estándar manda 256 | Medir el **periodo** del símbolo y ajustar a las guardas estándar |
 | 10 | Sin límites de emisión | Se podía emitir en cualquier banda | Plan de bandas con `tx_allowed` |
+| 11 | El diezmado del demodulador FM estaba fijo a 20 | Solo daba la velocidad correcta si `sample_rate == 20 × audio_rate`. A 2 Msps el audio salía a 100 kHz y se reproducía como 50 kHz: a mitad de velocidad | Derivar el diezmado de `sample_rate / audio_rate` |
+| 12 | `NEXT_PUBLIC_API_URL` horneada a `localhost` | El dashboard cargaba pero ninguna llamada funcionaba al abrirlo desde otro equipo | Derivar la URL del host de la página en tiempo de ejecución |
+| 13 | Mínimo de ganancia RX a 0 dB | El AD9361 llega a −15 dB; con emisoras locales muy fuertes seguían saturando los picos a 0 dB | `gain_min_db = -15` |
+| 14 | `nonce` en el dashboard no lo consumía nadie | Re-renderizaba el árbol entero sin refrescar nada | `usePolling` expone `refresh()` real |

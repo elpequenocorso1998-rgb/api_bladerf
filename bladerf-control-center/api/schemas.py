@@ -85,3 +85,12 @@ class SampleRateRequest(BaseModel):
 
 class AgcRequest(BaseModel):
     enable: bool
+
+
+class AutoGainRequest(BaseModel):
+    """Nivel objetivo del ajuste automático de ganancia.
+
+    -20 dBFS deja unos 20 dB de margen antes de saturar, suficiente para los
+    picos de una señal modulada sin desperdiciar rango del ADC.
+    """
+    target_dbfs: float = Field(default=-20.0, ge=-60.0, le=-3.0)

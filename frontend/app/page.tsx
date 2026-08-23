@@ -1,0 +1,146 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { api, API_BASE } from "@/lib/api";
+import { usePolling } from "@/lib/usePolling";
+import { SpectrumChart } from "@/components/SpectrumChart";
+import { ControlPanel } from "@/components/ControlPanel";
+import { AnalyzePanel } from "@/components/AnalyzePanel";
+import { BandBrowser } from "@/components/BandBrowser";
+import { TxPanel } from "@/components/TxPanel";
+import { AudioPlayer } from "@/components/AudioPlayer";
+import { StationList } from "@/components/StationList";
+
+/**
+ * Las pestañas existen porque hay siete paneles y todos juntos en una
+ * cuadrícula plana no dejaban ver nada: el espectro competía por espacio con
+ * controles que solo se usan de vez en cuando. Ahora el espectro manda
+ * (ocupa todo el ancho, siempre visible) y lo demás se agrupa por tarea.
+ */
+const TABS = [
+  { id: "rx", label: "Recepción" },
+  { id: "analyze", label: "Análisis" },
+  { id: "bands", label: "Bandas" },
+  { id: "tx", label: "Emisión" },
+] as const;
+
+type TabId = (typeof TABS)[number]["id"];
+
+export default function Dashboard() {
+  const [tab, setTab] = useState<TabId>("rx");
+
+  // El espectro se refresca rápido; el estado no necesita tanto ritmo.
+  const { data: spectrum } = usePolling(() => api.spectrum(), 250);
+  const { data: status, error, refresh } = usePolling(() => api.status(), 700);
+
+  const online = !error && status !== null;
+
+  // Atajos de teclado: 1-4 cambian de pestaña, como en cualquier
+  // instrumento con varias páginas de menú.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return;
+      const idx = Number(e.key) - 1;
+      if (idx >= 0 && idx < TABS.length) setTab(TABS[idx].id);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const scanning = status?.rx_telemetry.is_scanning ?? false;
+
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <div className="brand">
+          <strong>receptorFM</strong>
+          <span>BladeRF 2.0 micro xA9</span>
+        </div>
+
+        <div className="stats">
+          <div className="stat">
+            <span className="stat-label">Frecuencia</span>
+            <span className="stat-value accent">
+              {status ? status.frequency_mhz.rx.toFixed(3) : "—"}
+              <small> MHz</small>
+            </span>
+          </div>
+          <div className="stat">
+            <span className="stat-label">RSSI</span>
+            <span className="stat-value">
+              {status ? status.rx_telemetry.current_rssi_db.toFixed(1) : "—"}
+              <small> dBFS</small>
+            </span>
+          </div>
+          <div className="stat">
+            <span className="stat-label">Ganancia</span>
+            <span className="stat-value">
+              {status ? status.gain_db.rx : "—"}
+              <small> dB</small>
+            </span>
+          </div>
+          <div className="stat">
+            <span className="stat-label">Estado</span>
+            <span className="stat-value status-line">
+              <span className={`dot ${online ? "live" : "down"}`} />
+              {online
+                ? status?.hardware.backend.replace("Backend", "")
+                : "sin conexión"}
+            </span>
+          </div>
+        </div>
+      </header>
+
+      {error && (
+        <div className="msg err banner">
+          <strong>No se puede hablar con el backend.</strong> Llamando a{" "}
+          <span className="mono">{API_BASE}</span> — {error}
+          <br />
+          Compruébalo con{" "}
+          <span className="mono">curl {API_BASE}/api/health</span>. El backend
+          corre en el host (no en Docker, porque necesita acceso USB), así que
+          tiene que estar levantado con <span className="mono">make backend</span>.
+          Si abres el dashboard desde otro equipo y esa URL dice
+          «localhost», reconstruye con{" "}
+          <span className="mono">NEXT_PUBLIC_API_URL=http://IP-DEL-HOST:5000 make run</span>.
+        </div>
+      )}
+
+      {/* El espectro manda: ancho completo y siempre visible, cambies de
+          pestaña o no. Es la razón de ser de un receptor. */}
+      <div className="grid" style={{ marginBottom: 16 }}>
+        <SpectrumChart spectrum={spectrum} onTuned={refresh} />
+      </div>
+
+      <nav className="tabs" role="tablist">
+        {TABS.map((t, i) => (
+          <button
+            key={t.id}
+            role="tab"
+            aria-selected={tab === t.id}
+            className={`tab ${tab === t.id ? "active" : ""}`}
+            onClick={() => setTab(t.id)}
+          >
+            {t.label}
+            <kbd>{i + 1}</kbd>
+            {t.id === "rx" && scanning && <span className="dot live tab-dot" />}
+          </button>
+        ))}
+      </nav>
+
+      <div className="grid">
+        {tab === "rx" && (
+          <>
+            <ControlPanel status={status} onChanged={refresh} />
+            <AudioPlayer status={status} />
+            <StationList onTuned={refresh} />
+          </>
+        )}
+        {tab === "analyze" && <AnalyzePanel />}
+        {tab === "bands" && <BandBrowser onTuned={refresh} />}
+        {tab === "tx" && <TxPanel status={status} />}
+      </div>
+    </div>
+  );
+}
