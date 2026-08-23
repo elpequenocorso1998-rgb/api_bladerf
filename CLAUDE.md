@@ -71,9 +71,13 @@ python -c "import bladerf; b=bladerf.BladeRF(); print(b.get_device_speed()); b.c
 # DeviceSpeed.High   -> estás en USB 2.0, el streaming va a fallar
 ```
 
-No hizo falta escribir el bitstream v0.16.0 en flash. La placa sigue con el
-**v0.14.0** original y funciona. El trim VCTCXO sigue en su valor de fábrica
-`0x1dab`.
+**Actualización 2026-08-23**: se flasheó **v0.16.0** en la SPI flash
+(`bladeRF-cli -L`), tras verificar tamaño exacto (12 858 972 B) y sha256
+contra el publicado por Nuand, y probarlo primero en RAM (`-l`, reversible).
+Confirmado arrancando desde flash tras reset: `get_fpga_version()` = v0.16.0,
+USB sigue en SuperSpeed, los 8 tests de hardware en verde (incluida la
+detección de DVB-T real). El trim VCTCXO sigue en su valor de fábrica
+`0x1dab`, sin tocar.
 
 ---
 
@@ -83,7 +87,7 @@ No hizo falta escribir el bitstream v0.16.0 en flash. La placa sigue con el
 - Serial: `4082a5d0f4044f028598bbef4f219023` (USB `2cf0:5250`).
 - `get_fpga_size()` = **301** = `BLADERF_FPGA_A9`. ⚠️ La variedad **no** se puede
   deducir del tamaño de flash (16 MB en varias): usar siempre `get_fpga_size()`.
-- Firmware FX3 **v2.4.0**, bitstream FPGA **v0.14.0**.
+- Firmware FX3 **v2.4.0**, bitstream FPGA **v0.16.0** (flasheado 2026-08-23, ver arriba).
 - Referencia: VCTCXO interno de 38,4 MHz, trim DAC `0x1dab`.
 
 ---
@@ -149,9 +153,32 @@ Se versiona `opencode.example.json`, que lee las credenciales del entorno.
 ## Objetivo original de la tarea
 
 1. Escuchar FM (87,5–108 MHz) con la BladeRF. ✅ funciona
-2. Mejorar la calidad del audio con un modelo. ⏳ pendiente
-3. Cortar un fragmento de una canción de la grabación. ⏳ pendiente
+2. Mejorar la calidad del audio con un modelo. ✅ EnCodec (pestaña Estudio · IA)
+3. Cortar un fragmento de una canción de la grabación. ✅ /api/ai/segments + /api/ai/cut
 
-Para (2), con la RTX 4080 disponible, el candidato sigue siendo
-`facebookresearch/denoiser`, o `demucs` si interesa separar pistas. Para (3),
-`ffmpeg` está instalado.
+Los tres objetivos originales están cumplidos. `demucs`/`speechbrain` NO se
+pueden usar: requieren `torchaudio`, que está roto con torch 2.10 en este
+entorno (`libtorchaudio.abi3.so` no carga) y se desinstaló a propósito.
+
+## Sesión 2026-08-23: firmware, GSM/2G e interfaz
+
+- **Firmware actualizado**: v0.14.0 -> **v0.16.0**, verificado (tamaño exacto
+  y sha256 contra Nuand), probado primero en RAM y luego escrito en flash.
+  8/8 tests de hardware en verde tras el flasheo. Ver más arriba.
+- **Firmware propio (a medida)**: NO es viable en este entorno. No hay
+  Quartus Prime instalado ni el árbol HDL de Nuand descargado, y compilar un
+  bitstream o firmware FX3 desde cero es un proyecto de semanas con riesgo
+  real de inutilizar la placa sin un programador JTAG de recuperación. Se
+  aplicó el firmware oficial más reciente en su lugar.
+- **Detección de GSM (2G)**: `sdr/analyzers/gsm.py`, por el tono FCCH (148
+  bits a cero en GMSK = tono puro a +67 708,33 Hz de la portadora).
+  Verificado sobre el aire: ARFCN46 de GSM900 (944.2 MHz), confianza
+  0,56-0,63, error 0,4-1,0 % frente al valor teórico, repetible. `POST
+  /api/gsm/scan` barre una banda completa (124 canales en GSM900, ~3-4 min,
+  por eso va en la cola de trabajos). Mismo fallo de saturación que DVB-T:
+  a 45 dB la BTS local saturaba al 32 % y desaparecía; se arregló llamando a
+  `auto_gain` antes de barrer en vez de confiar en la ganancia guardada.
+- **Interfaz**: pestaña «2G · GSM», iconos SVG en línea en todas las
+  cabeceras, overlay de atajos de teclado (`?`), barras de señal en la
+  cabecera, tokens de color más ricos con profundidad (sombras, glow),
+  micro-interacciones en botones.

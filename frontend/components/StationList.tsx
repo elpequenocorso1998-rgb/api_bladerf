@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { api } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
+import { IconTower } from "@/components/icons";
 
 /** Lista de emisoras encontradas por el escáner, clic para sintonizar. */
 export function StationList({ onTuned }: { onTuned: () => void }) {
@@ -35,7 +36,7 @@ export function StationList({ onTuned }: { onTuned: () => void }) {
 
   return (
     <div className="panel col-6">
-      <h2>Emisoras encontradas</h2>
+      <h2><IconTower /> Emisoras encontradas</h2>
 
       <div className="row" style={{ marginBottom: 10 }}>
         <span className={`chip ${scanning ? "ok" : ""}`}>

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, type Status } from "@/lib/api";
+import { IconRadio } from "@/components/icons";
 
 /** Presets de sample rate: cada estándar necesita ver todo su canal. */
 const SAMPLE_RATES = [
@@ -52,7 +53,7 @@ export function ControlPanel({
 
   return (
     <div className="panel col-4">
-      <h2>Control de recepción</h2>
+      <h2><IconRadio /> Control de recepción</h2>
 
       <div className="field">
         <label>Frecuencia (MHz)</label>

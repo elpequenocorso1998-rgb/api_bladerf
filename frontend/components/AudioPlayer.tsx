@@ -2,6 +2,7 @@
 
 import { useAudio } from "@/lib/useAudio";
 import type { Status } from "@/lib/api";
+import { IconMic } from "@/components/icons";
 
 /**
  * Receptor de audio en vivo: el botón play/pausa es el GESTO que arranca el
@@ -19,7 +20,7 @@ export function AudioPlayer({ status }: { status: Status | null }) {
 
   return (
     <div className="panel col-6">
-      <h2>Audio RX (WebSocket)</h2>
+      <h2><IconMic /> Audio RX</h2>
 
       <div className="row">
         <button className={playing ? "" : "primary"} onClick={toggle}>

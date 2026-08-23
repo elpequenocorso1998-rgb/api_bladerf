@@ -320,6 +320,10 @@ export const api = {
   aiSegments: (file: string) => post<Job>("/ai/segments", { file }),
   aiEnhance: (file: string, bandwidth = 6.0) =>
     post<Job>("/ai/enhance", { file, bandwidth }),
+  // --- GSM (2G) ---
+  gsmScan: (band: "GSM900" | "DCS1800" = "GSM900") =>
+    post<Job>(`/gsm/scan?band=${band}`, {}),
+
   aiCut: (file: string, start: number, end: number) =>
     post<{ file: string; seconds: number; message: string }>("/ai/cut", {
       file, start, end,

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, type Status } from "@/lib/api";
+import { IconBroadcast } from "@/components/icons";
 
 /** Fallback para cuando status aún no ha llegado (backend caído): solo para
  *  que el <select> pueda renderizar; en cuanto llega status manda el backend. */
@@ -177,7 +178,7 @@ export function TxPanel({ status }: { status: Status | null }) {
 
   return (
     <div className="panel col-6">
-      <h2>Panel de emisión (TX)</h2>
+      <h2><IconBroadcast /> Panel de emisión (TX)</h2>
 
       {/* Aviso permanente: no es un resultado de operación, por eso no
           comparte el área de mensajes y se pinta siempre. */}

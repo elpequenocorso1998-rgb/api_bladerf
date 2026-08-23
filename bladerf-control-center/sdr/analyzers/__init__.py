@@ -7,6 +7,7 @@ estándar nuevo es escribir una subclase de `SignalAnalyzer` y sumarla aquí.
 from __future__ import annotations
 
 from sdr.analyzers.base import Detection, SignalAnalyzer
+from sdr.analyzers.gsm import GSMAnalyzer, detect_fcch
 from sdr.analyzers.ofdm import (
     OFDMAnalyzer, OFDMParameters, cyclic_autocorrelation,
     estimate_cfo_from_cp, estimate_ofdm_parameters, refine_cp_length,
@@ -19,7 +20,9 @@ __all__ = [
     "SignalAnalyzer",
     "OFDMAnalyzer",
     "OFDMParameters",
+    "GSMAnalyzer",
     "StandardsAnalyzer",
+    "detect_fcch",
     "build_default_analyzers",
     "cyclic_autocorrelation",
     "estimate_cfo_from_cp",
@@ -31,4 +34,4 @@ __all__ = [
 
 
 def build_default_analyzers() -> list[SignalAnalyzer]:
-    return [StandardsAnalyzer(), OFDMAnalyzer()]
+    return [StandardsAnalyzer(), OFDMAnalyzer(), GSMAnalyzer()]

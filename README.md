@@ -324,6 +324,46 @@ ganancia que escribas se ignora.
 
 ---
 
+## 2G · GSM
+
+Pestaña «2G · GSM». Detecta BTS activas por el tono FCCH (Frequency
+Correction Burst): 148 bits a cero en GMSK producen un tono puro a
+**+67,7 kHz** de la portadora (`symbol_rate/4`, con `symbol_rate =
+1625000/6` sps, exacto de la especificación) — la misma firma que usa
+cualquier móvil para engancharse.
+
+Verificado sobre el aire: **ARFCN46 de GSM900 (944.2 MHz)** da confianza
+0,56-0,63 en capturas independientes, con un error de solo 0,4-1,0 % frente
+al desplazamiento teórico. Un canal vacío da fracción de tono 0,03; una
+portadora modulada (voz/datos, no FCCH) no produce un tono constante y
+tampoco dispara el detector.
+
+### El mismo fallo de saturación, otra vez
+
+Igual que con DVB-T: a una ganancia inadecuada, la BTS local **satura al
+32 %** y la detección desaparece por completo — el canal más fuerte es el
+que se pierde. `POST /api/gsm/scan` no confía en la ganancia que hubiera
+guardada: sintoniza el centro de la banda y llama a `auto_gain` antes de
+barrer. Verificado partiendo deliberadamente de una ganancia mala (45 dB,
+32 % de saturación): `auto_gain` la corrigió a 39 dB y el barrido volvió a
+encontrar la BTS.
+
+### Por qué es un trabajo en segundo plano
+
+Un barrido completo de GSM900 (124 ARFCN) retunea canal a canal y espera
+~390 ms de IQ en cada uno para que la ventana deslizante pueda ver una
+ráfaga FCCH entera: **~3-4 minutos**. Va por la misma cola de trabajos que
+las tareas de IA (`POST /api/gsm/scan` responde 202 con un id; el frontend
+sondea `/api/ai/jobs/<id>`), no como una petición HTTP bloqueante.
+
+### Endpoint
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| `POST` | `/api/gsm/scan?band=GSM900` | Encola el barrido. `band`: `GSM900` o `DCS1800` |
+
+---
+
 ## Estudio: grabación y modelos de IA
 
 Pestaña «Estudio · IA». Graba el audio demodulado y lo procesa con modelos de

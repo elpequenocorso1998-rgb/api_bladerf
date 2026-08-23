@@ -1,27 +1,39 @@
 /* Paleta y base del dashboard. Estética de instrumento de laboratorio:
    fondo oscuro, acentos de fósforo, tipografía monoespaciada para todo lo
-   que sea una medida (frecuencias, dB, contadores). */
+   que sea una medida (frecuencias, dB, contadores). Un único tema oscuro a
+   propósito: es lo que se lee mejor en la penumbra de un rack, y partir la
+   atención en dos temas no aportaba nada a un instrumento como este. */
 
 :root {
-  --bg: #0a0e14;
-  --bg-panel: #111721;
-  --bg-elevated: #172033;
-  --border: #1f2937;
-  --border-bright: #2d3a4f;
+  --bg: #090c11;
+  --bg-panel: #10151f;
+  --bg-elevated: #171f2e;
+  --bg-elevated-2: #1d2740;
+  --border: #1c2433;
+  --border-bright: #2b3850;
 
-  --text: #e6edf3;
+  --text: #eaf0f6;
   --text-dim: #8b98a9;
-  --text-faint: #5c6875;
+  --text-faint: #556072;
 
-  --accent: #35f0a0;
+  --accent: #3cf5a8;
   --accent-dim: #1d9d68;
+  --accent-glow: rgba(60, 245, 168, 0.16);
   --warn: #ffb454;
-  --danger: #ff5f56;
-  --info: #58a6ff;
+  --warn-glow: rgba(255, 180, 84, 0.14);
+  --danger: #ff5f66;
+  --danger-glow: rgba(255, 95, 102, 0.14);
+  --info: #5fb3ff;
+  --info-glow: rgba(95, 179, 255, 0.14);
 
-  --radius: 10px;
+  --radius: 12px;
+  --radius-sm: 8px;
+  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px -12px rgba(0, 0, 0, 0.5);
+  --shadow-panel-hover: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 32px -12px rgba(0, 0, 0, 0.6);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
   --mono: "SF Mono", "JetBrains Mono", "Fira Code", ui-monospace, Menlo, monospace;
-  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, sans-serif;
 }
 
 * {
@@ -32,12 +44,28 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background: var(--bg);
+  min-height: 100%;
+  background:
+    radial-gradient(1200px 600px at 15% -10%, rgba(60, 245, 168, 0.05), transparent 60%),
+    radial-gradient(900px 500px at 100% 0%, rgba(95, 179, 255, 0.04), transparent 55%),
+    var(--bg);
   color: var(--text);
   font-family: var(--sans);
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
+
+::selection { background: var(--accent-glow); color: var(--accent); }
+
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--border-bright);
+  border-radius: 5px;
+  border: 2px solid var(--bg-panel);
+}
+::-webkit-scrollbar-thumb:hover { background: var(--text-faint); }
 
 /* --- Layout --- */
 .shell {
@@ -53,30 +81,41 @@ body {
 }
 
 .col-4 { grid-column: span 4; }
+.col-5 { grid-column: span 5; }
 .col-6 { grid-column: span 6; }
+.col-7 { grid-column: span 7; }
 .col-8 { grid-column: span 8; }
 .col-12 { grid-column: span 12; }
 
 @media (max-width: 1000px) {
-  .col-4, .col-6, .col-8 { grid-column: span 12; }
+  .col-4, .col-5, .col-6, .col-7, .col-8 { grid-column: span 12; }
 }
 
 /* --- Paneles --- */
 .panel {
-  background: var(--bg-panel);
+  background: linear-gradient(180deg, var(--bg-elevated) 0%, var(--bg-panel) 140px);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 16px;
+  padding: 18px;
+  box-shadow: var(--shadow-panel);
+  transition: border-color 0.2s var(--ease), box-shadow 0.2s var(--ease);
 }
+
+.panel:hover { border-color: var(--border-bright); }
 
 .panel h2 {
   margin: 0 0 14px;
   font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
+  font-weight: 700;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--text-dim);
+  display: flex;
+  align-items: center;
+  gap: 7px;
 }
+
+.panel h2 svg { color: var(--accent-dim); flex: 0 0 auto; }
 
 /* --- Cabecera --- */
 .topbar {
@@ -149,14 +188,16 @@ body {
 
 .stat-value {
   font-family: var(--mono);
-  font-size: 20px;
+  font-size: 21px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--text);
+  transition: color 0.2s var(--ease);
 }
 
-.stat-value.accent { color: var(--accent); }
+.stat-value.accent { color: var(--accent); text-shadow: 0 0 16px var(--accent-glow); }
 .stat-value.warn { color: var(--warn); }
-.stat-value small { font-size: 12px; color: var(--text-dim); }
+.stat-value small { font-size: 12px; font-weight: 400; color: var(--text-dim); }
 
 /* --- Controles --- */
 label {
@@ -194,37 +235,60 @@ input[type="range"] {
 
 button {
   padding: 9px 15px;
-  background: var(--bg-elevated);
+  background: var(--bg-elevated-2);
   border: 1px solid var(--border-bright);
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   color: var(--text);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.12s;
+  transition: transform 0.08s var(--ease), border-color 0.15s var(--ease),
+              color 0.15s var(--ease), background 0.15s var(--ease),
+              box-shadow 0.15s var(--ease);
 }
 
 button:hover:not(:disabled) {
   border-color: var(--accent-dim);
   color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-glow);
+}
+
+button:active:not(:disabled) { transform: scale(0.97); }
+
+button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-glow);
 }
 
 button:disabled {
-  opacity: 0.4;
+  opacity: 0.38;
   cursor: not-allowed;
 }
 
 button.primary {
-  background: var(--accent-dim);
+  background: linear-gradient(180deg, var(--accent) 0%, var(--accent-dim) 100%);
   border-color: var(--accent-dim);
-  color: #04120b;
-  font-weight: 600;
+  color: #04160e;
+  font-weight: 700;
 }
 
 button.primary:hover:not(:disabled) {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #04120b;
+  filter: brightness(1.08);
+  box-shadow: 0 0 0 3px var(--accent-glow), 0 4px 16px -4px var(--accent-glow);
+  color: #04160e;
+}
+
+/* Botón "encendido" (grabando, escaneando...): mismo tratamiento que
+   primary pero en rojo, para que el estado activo se lea de un vistazo. */
+button.live {
+  background: linear-gradient(180deg, var(--danger) 0%, #d43f46 100%);
+  border-color: var(--danger);
+  color: #1a0505;
+  font-weight: 700;
+}
+button.live:hover:not(:disabled) {
+  filter: brightness(1.08);
+  color: #1a0505;
 }
 
 .row {
@@ -244,32 +308,69 @@ button.primary:hover:not(:disabled) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
+  padding: 4px 10px;
   border-radius: 999px;
   font-family: var(--mono);
   font-size: 11px;
   border: 1px solid var(--border-bright);
   color: var(--text-dim);
   background: var(--bg);
+  transition: border-color 0.15s var(--ease), color 0.15s var(--ease);
 }
 
-.chip.ok { border-color: var(--accent-dim); color: var(--accent); }
-.chip.warn { border-color: var(--warn); color: var(--warn); }
-.chip.danger { border-color: var(--danger); color: var(--danger); }
+.chip.ok { border-color: var(--accent-dim); color: var(--accent); background: var(--accent-glow); }
+.chip.warn { border-color: var(--warn); color: var(--warn); background: var(--warn-glow); }
+.chip.danger { border-color: var(--danger); color: var(--danger); background: var(--danger-glow); }
 
 /* --- Mensajes --- */
 .msg {
-  padding: 9px 12px;
-  border-radius: 7px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 13px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   font-family: var(--mono);
   margin-top: 11px;
-  line-height: 1.5;
+  line-height: 1.55;
+  border: 1px solid transparent;
+  animation: slide-in 0.18s var(--ease);
 }
 
-.msg.ok { background: rgba(53, 240, 160, 0.08); color: var(--accent); }
-.msg.err { background: rgba(255, 95, 86, 0.09); color: var(--danger); }
-.msg.warn { background: rgba(255, 180, 84, 0.09); color: var(--warn); }
+.msg.ok { background: var(--accent-glow); color: var(--accent); border-color: rgba(60,245,168,0.25); }
+.msg.err { background: var(--danger-glow); color: var(--danger); border-color: rgba(255,95,102,0.25); }
+.msg.warn { background: var(--warn-glow); color: var(--warn); border-color: rgba(255,180,84,0.25); }
+
+@keyframes slide-in {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* --- Spinner en línea, para mensajes "procesando..." --- */
+.spinner {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* --- Skeleton de carga (mientras no hay datos aún) --- */
+.skeleton {
+  background: linear-gradient(90deg, var(--bg-elevated) 25%, var(--bg-elevated-2) 50%, var(--bg-elevated) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
+  border-radius: var(--radius-sm);
+}
+@keyframes shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
 
 /* --- Tablas / listas --- */
 .kv {
@@ -293,17 +394,46 @@ button.primary:hover:not(:disabled) {
   justify-content: space-between;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
-  border-radius: 6px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
   cursor: pointer;
   font-family: var(--mono);
   font-size: 12px;
+  transition: background 0.12s var(--ease), border-color 0.12s var(--ease), transform 0.08s var(--ease);
 }
 
 .list-item:hover {
   background: var(--bg-elevated);
   border-color: var(--border-bright);
+  transform: translateX(2px);
+}
+
+.list-item:active { transform: translateX(2px) scale(0.99); }
+
+/* Fila de resultado de barrido GSM: ARFCN + banda apiladas, frecuencia,
+   barra de confianza y porcentaje — todo en una línea escaneable. */
+.gsm-hit {
+  display: grid;
+  grid-template-columns: auto auto 1fr auto;
+  gap: 12px;
+  align-items: center;
+}
+
+.gsm-arfcn {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.gsm-arfcn small {
+  font-size: 9px;
+  color: var(--text-faint);
+  font-weight: 400;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
 }
 
 .muted { color: var(--text-faint); }
@@ -333,39 +463,46 @@ canvas { display: block; width: 100%; border-radius: 7px; }
 /* --- Pestañas --- */
 .tabs {
   display: flex;
-  gap: 4px;
+  gap: 3px;
   margin-bottom: 16px;
-  padding: 4px;
+  padding: 5px;
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  box-shadow: var(--shadow-panel);
   overflow-x: auto;
 }
 
 .tab {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 9px 16px;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   color: var(--text-dim);
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
 }
+
+.tab svg { flex: 0 0 auto; opacity: 0.7; transition: opacity 0.15s var(--ease); }
 
 .tab:hover:not(.active) {
   background: var(--bg-elevated);
   color: var(--text);
 }
+.tab:hover:not(.active) svg { opacity: 1; }
 
 .tab.active {
-  background: var(--bg-elevated);
-  border-color: var(--accent-dim);
+  background: var(--bg-elevated-2);
   color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-dim), 0 0 0 3px var(--accent-glow);
 }
+.tab.active svg { opacity: 1; color: var(--accent); }
 
 .tab kbd {
   font-family: var(--mono);
@@ -383,6 +520,78 @@ canvas { display: block; width: 100%; border-radius: 7px; }
 }
 
 .tab-dot { margin: 0 0 0 2px; }
+
+/* --- Ayuda flotante de atajos --- */
+.shortcuts-hint {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 13px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-bright);
+  border-radius: 999px;
+  color: var(--text-dim);
+  font-size: 11px;
+  box-shadow: var(--shadow-panel);
+  transition: color 0.15s var(--ease), border-color 0.15s var(--ease);
+}
+.shortcuts-hint:hover { color: var(--accent); border-color: var(--accent-dim); }
+
+.shortcuts-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(4, 6, 10, 0.65);
+  backdrop-filter: blur(3px);
+  animation: fade-in 0.15s var(--ease);
+}
+
+.shortcuts-card {
+  width: min(420px, 90vw);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-bright);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-panel-hover);
+  padding: 20px;
+  animation: pop-in 0.18s var(--ease);
+}
+
+.shortcuts-card h3 {
+  margin: 0 0 14px;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.shortcuts-card .close-btn {
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.shortcut-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 7px 0;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  border-bottom: 1px solid var(--border);
+}
+.shortcut-row:last-child { border-bottom: none; }
+
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pop-in {
+  from { opacity: 0; transform: scale(0.96) translateY(4px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
 
 /* --- Panel del espectro --- */
 .panel-head {
@@ -525,4 +734,44 @@ canvas.clickable { cursor: crosshair; }
 audio {
   filter: invert(0.88) hue-rotate(180deg);
   border-radius: 7px;
+}
+
+/* ==========================================================================
+   Cabecera: logo, barras de señal
+   ========================================================================== */
+
+.brand { display: flex; align-items: center; gap: 12px; }
+
+.brand-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, var(--accent-glow), transparent);
+  border: 1px solid var(--border-bright);
+  color: var(--accent);
+  flex: 0 0 auto;
+}
+
+.brand div { display: flex; flex-direction: column; gap: 1px; }
+
+.signal-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 15.5px;
+}
+
+.signal-bars .bar {
+  width: 3px;
+  background: var(--border-bright);
+  border-radius: 1px;
+  transition: background 0.25s var(--ease);
+}
+
+.signal-bars .bar.on {
+  background: var(--accent);
+  box-shadow: 0 0 4px var(--accent-glow);
 }

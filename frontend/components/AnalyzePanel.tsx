@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { api, type AnalyzeResult } from "@/lib/api";
+import { IconSearch } from "@/components/icons";
 
 /**
  * Identificación del estándar de la señal sintonizada.
@@ -29,7 +30,7 @@ export function AnalyzePanel() {
 
   return (
     <div className="panel col-6">
-      <h2>Análisis de señal</h2>
+      <h2><IconSearch /> Análisis de señal</h2>
 
       <button className="primary" onClick={analyze} disabled={busy}>
         {busy ? "Analizando…" : "Identificar estándar"}

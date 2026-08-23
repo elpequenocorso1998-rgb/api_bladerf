@@ -11,6 +11,13 @@ import { TxPanel } from "@/components/TxPanel";
 import { AudioPlayer } from "@/components/AudioPlayer";
 import { StationList } from "@/components/StationList";
 import { StudioPanel } from "@/components/StudioPanel";
+import { GsmPanel } from "@/components/GsmPanel";
+import {
+  IconWave, IconSearch, IconRadio, IconMic, IconTower,
+  IconBroadcast as IconBroadcastTx, IconKeyboard,
+} from "@/components/icons";
+import { ShortcutsOverlay } from "@/components/ShortcutsOverlay";
+import { SignalBars } from "@/components/SignalBars";
 
 /**
  * Las pestañas existen porque hay siete paneles y todos juntos en una
@@ -19,11 +26,12 @@ import { StudioPanel } from "@/components/StudioPanel";
  * (ocupa todo el ancho, siempre visible) y lo demás se agrupa por tarea.
  */
 const TABS = [
-  { id: "rx", label: "Recepción" },
-  { id: "analyze", label: "Análisis" },
-  { id: "bands", label: "Bandas" },
-  { id: "studio", label: "Estudio · IA" },
-  { id: "tx", label: "Emisión" },
+  { id: "rx", label: "Recepción", icon: IconRadio },
+  { id: "analyze", label: "Análisis", icon: IconSearch },
+  { id: "gsm", label: "2G · GSM", icon: IconTower },
+  { id: "bands", label: "Bandas", icon: IconWave },
+  { id: "studio", label: "Estudio · IA", icon: IconMic },
+  { id: "tx", label: "Emisión", icon: IconBroadcastTx },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -37,12 +45,17 @@ export default function Dashboard() {
 
   const online = !error && status !== null;
 
-  // Atajos de teclado: 1-4 cambian de pestaña, como en cualquier
-  // instrumento con varias páginas de menú.
+  const [showShortcuts, setShowShortcuts] = useState(false);
+
+  // Atajos de teclado: 1-6 cambian de pestaña, "?" muestra la chuleta.
+  // Como en cualquier instrumento con varias páginas de menú: hay que poder
+  // moverse sin ratón, y hay que poder DESCUBRIR que se puede.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) return;
+      if (e.key === "?") { setShowShortcuts((v) => !v); return; }
+      if (e.key === "Escape") { setShowShortcuts(false); return; }
       const idx = Number(e.key) - 1;
       if (idx >= 0 && idx < TABS.length) setTab(TABS[idx].id);
     };
@@ -56,8 +69,13 @@ export default function Dashboard() {
     <div className="shell">
       <header className="topbar">
         <div className="brand">
-          <strong>receptorFM</strong>
-          <span>BladeRF 2.0 micro xA9</span>
+          <span className="brand-icon">
+            <IconRadio />
+          </span>
+          <div>
+            <strong>receptorFM</strong>
+            <span>BladeRF 2.0 micro xA9</span>
+          </div>
         </div>
 
         <div className="stats">
@@ -70,9 +88,10 @@ export default function Dashboard() {
           </div>
           <div className="stat">
             <span className="stat-label">RSSI</span>
-            <span className="stat-value">
+            <span className="stat-value" style={{ display: "flex", alignItems: "center", gap: 8 }}>
               {status ? status.rx_telemetry.current_rssi_db.toFixed(1) : "—"}
               <small> dBFS</small>
+              {status && <SignalBars dbfs={status.rx_telemetry.current_rssi_db} />}
             </span>
           </div>
           <div className="stat">
@@ -124,6 +143,7 @@ export default function Dashboard() {
             className={`tab ${tab === t.id ? "active" : ""}`}
             onClick={() => setTab(t.id)}
           >
+            <t.icon />
             {t.label}
             <kbd>{i + 1}</kbd>
             {t.id === "rx" && scanning && <span className="dot live tab-dot" />}
@@ -141,9 +161,20 @@ export default function Dashboard() {
         )}
         {tab === "analyze" && <AnalyzePanel />}
         {tab === "bands" && <BandBrowser onTuned={refresh} />}
+        {tab === "gsm" && <GsmPanel onTuned={refresh} />}
         {tab === "studio" && <StudioPanel />}
         {tab === "tx" && <TxPanel status={status} />}
       </div>
+
+      <button
+        className="shortcuts-hint"
+        onClick={() => setShowShortcuts(true)}
+        title="Atajos de teclado"
+      >
+        <IconKeyboard /> ?
+      </button>
+
+      {showShortcuts && <ShortcutsOverlay tabs={TABS} onClose={() => setShowShortcuts(false)} />}
     </div>
   );
 }

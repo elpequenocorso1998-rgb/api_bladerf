@@ -32,7 +32,7 @@ describe("AudioPlayer sin datos", () => {
     // solo renderizar no debe haber side effects de audio en jsdom.
     render(<AudioPlayer status={null} />);
     expect(
-      screen.getByRole("heading", { name: "Audio RX (WebSocket)" }),
+      screen.getByRole("heading", { name: "Audio RX" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Reproducir" }),

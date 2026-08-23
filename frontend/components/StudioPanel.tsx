@@ -10,6 +10,7 @@ import {
   type TranscriptResult,
 } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
+import { IconMic, IconWave, IconChip } from "@/components/icons";
 
 /**
  * Estudio: graba lo que se está recibiendo y le pasa los modelos de
@@ -106,7 +107,7 @@ export function StudioPanel() {
     <>
       {/* ---------------- Grabación ---------------- */}
       <div className="panel col-4">
-        <h2>Grabar</h2>
+        <h2><IconMic /> Grabar</h2>
 
         {recording ? (
           <div className="rec-live">
@@ -189,7 +190,7 @@ export function StudioPanel() {
 
       {/* ---------------- Grabaciones ---------------- */}
       <div className="panel col-4">
-        <h2>Grabaciones ({recordings.length})</h2>
+        <h2><IconWave /> Grabaciones ({recordings.length})</h2>
         {recordings.length === 0 ? (
           <p className="muted" style={{ fontSize: 12 }}>
             Todavía no hay ninguna. Graba algo con el panel de la izquierda.
@@ -242,7 +243,7 @@ export function StudioPanel() {
 
       {/* ---------------- Modelos ---------------- */}
       <div className="panel col-4">
-        <h2>Procesar con IA</h2>
+        <h2><IconChip /> Procesar con IA</h2>
 
         {!selected ? (
           <p className="muted" style={{ fontSize: 12 }}>

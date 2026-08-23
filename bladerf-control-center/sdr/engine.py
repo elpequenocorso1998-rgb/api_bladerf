@@ -262,6 +262,89 @@ class RadioEngine:
         return effective
 
     # =====================================================
+    #  BARRIDO GSM
+    # =====================================================
+    def scan_gsm(self, band: str = "GSM900", blocks: int = 24) -> dict:
+        """Recorre los ARFCN de una banda GSM buscando el tono FCCH.
+
+        A diferencia de /api/analyze (que mira solo la frecuencia ya
+        sintonizada), esto retunea el hardware canal a canal: es lo que hace
+        falta para encontrar qué ARFCN están activos sin saberlo de antemano.
+        Cambia el sample rate a 1 Msps (el mínimo para resolver el tono de
+        67,7 kHz) y lo deja así al terminar.
+
+        `blocks=24` da ~390 ms por canal a 1 Msps (con buffer_size=16384):
+        con menos (probado con 8, ~130 ms) la ventana no siempre alcanza a
+        ver una ráfaga FCCH completa y el barrido pierde canales que
+        /api/analyze sí detecta con más muestras. Verificado en campo:
+        ARFCN46 (944.2 MHz) con 350 000 muestras (~350 ms) da confianza 0.59.
+        """
+        from sdr.analyzers.gsm import GSM_CHANNEL_HZ, GSMAnalyzer, arfcn_for_frequency
+        from sdr.bandplan import gsm900_downlink_channels, gsm1800_downlink_channels
+
+        channels = (gsm900_downlink_channels() if band == "GSM900"
+                   else gsm1800_downlink_channels())
+        if not channels:
+            return {"error": f"Banda desconocida: {band!r}"}
+
+        analyzer = GSMAnalyzer()
+        gsm_sample_rate = 1_000_000       # mínimo para resolver ±67,7 kHz
+
+        with self._lock:
+            prev_freq, prev_sr, prev_gain = self.rx_freq_hz, self.sample_rate, self.rx_gain_db
+            self.set_sample_rate(gsm_sample_rate)
+
+        # No se reutiliza la ganancia que hubiera guardada: una BTS de GSM900
+        # cercana puede ser MUY fuerte, y una ganancia adecuada para FM o para
+        # una emisora lejana satura por completo un canal GSM local. Medido
+        # en campo: a 45 dB, ARFCN46 saturaba al 32 % y la detección
+        # desaparecía por completo (el mismo fallo que con DVB-T: los
+        # canales más fuertes son los que se pierden). Se sintoniza el canal
+        # central de la banda y se deja que auto_gain encuentre un punto de
+        # trabajo razonable antes de barrer el resto.
+        with self._lock:
+            self.backend.set_rx_frequency(int(channels[len(channels) // 2].center_hz))
+        self._drain_snapshot(blocks=6)
+        gain_result = self.auto_gain(target_dbfs=-20.0)
+
+        found = []
+        try:
+            for ch in channels:
+                self.backend.set_rx_frequency(int(ch.center_hz))
+                # Hay que esperar a que se acumulen los `blocks` pedidos, no
+                # solo unos pocos: pedir 24 bloques tras esperar solo 3
+                # devolvía ~50 ms de IQ en vez de los ~390 ms necesarios para
+                # ver una ráfaga FCCH completa, y el barrido no detectaba
+                # nada que /api/analyze sí veía con más muestras.
+                self._drain_snapshot(blocks=blocks)
+                iq = self.get_snapshot(blocks * self.buffer_size)
+                if len(iq) < analyzer.min_samples:
+                    continue
+                for det in analyzer.analyze(iq, gsm_sample_rate, ch.center_hz):
+                    # `det.details` ya trae su propio "arfcn" (el dict de
+                    # arfcn_for_frequency completo); no se duplica la clave.
+                    found.append({
+                        "freq_mhz": round(ch.center_hz / 1e6, 4),
+                        "confidence": det.confidence,
+                        **det.details,
+                    })
+        finally:
+            # Se deja la radio como estaba: un barrido no debe cambiar
+            # silenciosamente lo que el usuario tenía sintonizado ni con qué
+            # ganancia.
+            with self._lock:
+                self.set_sample_rate(prev_sr)
+                self.backend.set_rx_frequency(prev_freq)
+                self.rx_freq_hz = prev_freq
+                self.set_rx_gain(prev_gain)
+
+        found.sort(key=lambda d: -d["confidence"])
+        return {
+            "band": band, "channels_scanned": len(channels), "found": found,
+            "scan_gain_db": gain_result.get("gain_db"),
+        }
+
+    # =====================================================
     #  ANÁLISIS DE SEÑAL
     # =====================================================
     def get_snapshot(self, max_samples: int = 1_000_000) -> np.ndarray:

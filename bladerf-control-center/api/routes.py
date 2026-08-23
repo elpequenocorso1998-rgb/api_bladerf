@@ -639,3 +639,33 @@ def ai_cut():
 
     return jsonify({"file": out_name, "seconds": round((end - start) / rate, 2),
                     "message": f"Cortado {body.start:.1f}-{body.end:.1f} s en {out_name}"})
+
+
+@api_bp.route("/gsm/scan", methods=["POST"])
+@require_api_key
+def gsm_scan():
+    """Barre una banda GSM (900 o 1800) buscando el tono FCCH en cada ARFCN.
+
+    Responde 202 con un identificador de trabajo: retunear canal a canal y
+    esperar a que se acumulen suficientes muestras en cada uno tarda del
+    orden de 3-4 minutos (medido: 124 canales de GSM900, ~200 s). Bloquear
+    la petición HTTP ese tiempo dispara timeouts de proxy/navegador; se seden
+    por la misma cola de trabajos que usan las tareas de IA, y el frontend
+    sondea igual que con ellas.
+    ---
+    parameters:
+      - name: band
+        in: query
+        type: string
+        required: false
+        description: "GSM900 (por defecto) o DCS1800"
+    responses:
+      202:
+        description: Trabajo encolado; sondear en /api/ai/jobs/<id>.
+    """
+    from ai.jobs import jobs
+
+    band = request.args.get("band", "GSM900")
+    engine = _engine()
+    job = jobs.submit("gsm_scan", lambda: engine.scan_gsm(band=band), detail=band)
+    return jsonify(job.as_dict()), 202

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, type Band, type Channel } from "@/lib/api";
+import { IconWave } from "@/components/icons";
 
 /** Navegador del plan de bandas: elige banda -> canal -> sintoniza. */
 export function BandBrowser({ onTuned }: { onTuned: () => void }) {
@@ -25,7 +26,7 @@ export function BandBrowser({ onTuned }: { onTuned: () => void }) {
 
   return (
     <div className="panel col-6">
-      <h2>Plan de bandas</h2>
+      <h2><IconWave /> Plan de bandas</h2>
 
       <div className="field">
         <select value={selected} onChange={(e) => setSelected(e.target.value)}>

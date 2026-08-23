@@ -59,17 +59,33 @@ FRONTEND — TAMBIÉN HECHO Y FUNCIONANDO:
   [x] components/{ControlPanel,AnalyzePanel,BandBrowser,TxPanel,
                   AudioPlayer,StationList}.tsx
 
-ESTADO GLOBAL: 40 tests de backend + 8 de hardware + 39 de frontend, todos
-en verde. La app funciona de punta a punta contra la placa real.
+ESTADO GLOBAL (actualizado 2026-08-23): 66 tests de backend (58 + 8 de
+hardware) + 48 de frontend, todos en verde. La app funciona de punta a
+punta contra la placa real, incluida la detección de GSM (2G).
+
+AÑADIDO EN ESTA SESIÓN:
+  [x] Firmware de la BladeRF actualizado a v0.16.0 (flasheado y verificado)
+  [x] sdr/analyzers/gsm.py: detección de GSM por tono FCCH, verificada sobre
+      el aire (ARFCN46 GSM900, confianza 0.56-0.63)
+  [x] POST /api/gsm/scan: barrido de banda completa vía cola de trabajos
+  [x] Pestaña "2G · GSM" en el frontend
+  [x] Repaso visual: iconos SVG, overlay de atajos (?), barras de señal,
+      tokens de color más ricos, micro-interacciones
 
 IDEAS SI QUIERES SEGUIR MEJORANDO (ninguna es urgente):
   [ ] Guardar marcadores/favoritos de frecuencia (localStorage)
   [ ] Grabar IQ a fichero desde la interfaz (endpoint nuevo en el backend)
   [ ] Demodulación de RDS: mostrar el nombre de la emisora de FM
       (el backend ya tiene el audio; falta la rama de 57 kHz)
-  [ ] Modo oscuro/claro (ahora solo oscuro)
   [ ] Historial del análisis: guardar las detecciones con su hora
   [ ] Arrastrar sobre el espectro para seleccionar y hacer zoom
+  [ ] SCH de GSM (frame timing) tras el FCCH: correlación con la secuencia
+      de entrenamiento de 64 bits, para sacar el frame number además del ARFCN
+  [ ] Decodificar UMTS/3G (P-SCH, código de 256 chips) — hay research en
+      docs/research/04_gsm_umts.md, sin verificar sobre hardware todavía
+  [ ] Progreso real del barrido GSM (ahora mismo el frontend solo dice
+      "puede tardar 3-4 minutos"; se podría hacer que scan_gsm reporte
+      canales ya escaneados)
 
 ================================================================================
 3. ARRANQUE RÁPIDO — COMPRUEBA QUE TODO VIVE ANTES DE TOCAR NADA
