@@ -662,15 +662,64 @@ comporta **exactamente** como la de Nuand: el CIC con R=1 es transparencia
 exacta (integradores y peines se cancelan) y el NCO con `dphase=0` multiplica
 por (1,0). Eso da un A/B directo contra lo conocido y una salida de emergencia.
 
+
+### ⛔ El bloqueo actual: el árbol de Nuand es v0.16.0
+
+**Todo lo anterior compila, cierra timing y se carga en la placa. Y aun así el
+bitstream no se puede usar todavía**, por una razón que no tiene nada que ver
+con el DSP.
+
+El checkout de `vendor/bladeRF` es la **v0.16.0**, y con la libbladeRF 2.5.0
+instalada eso significa el desastre ya conocido de este proyecto: la placa
+entrega **el 25 % de las muestras sin dar ni un error**.
+
+Medido en esta sesión, sobre la placa:
+
+| Bitstream | Caudal pedido | Caudal real |
+|---|---|---|
+| `hostedxA9-receptorfm-v1.0.rbf` (con nuestra cadena DSP) | 2 Msps | **0,500 Msps — 25 %** |
+| `hostedxA9-base-v0.14-ref.rbf` (**Nuand sin tocar**, compilado aquí) | 2 Msps | **0,500 Msps — 25 %** |
+
+La segunda fila es la importante: es el diseño oficial **sin una sola línea
+nuestra**, y da exactamente el mismo 25 %. **La causa no es la cadena DSP, es
+la versión del árbol de fuentes.**
+
+Lo cazó el test que existe justo para esto:
+
+```
+solo se reciben 0.500 Msps de los 2 Msps pedidos (25%)
+```
+
+> El nombre `hostedxA9-base-v0.14-ref.rbf` es engañoso y se mantiene por
+> trazabilidad: se llamó así por la versión que la placa lleva en **flash**,
+> no por la del árbol con el que se compiló, que es v0.16.0.
+
+**Para poder usar cualquier bitstream propio hay que resolver esto antes.** Dos
+caminos:
+
+1. **Actualizar libbladeRF a la 2025.10** (compilándola del fuente de Nuand;
+   Ubuntu noble solo trae `0.2023.02`). Es el camino bueno: desbloquea el
+   v0.16.0 oficial y el propio.
+2. **Compilar desde el árbol en v0.14.0**, que es la versión que la libbladeRF
+   instalada sí entiende. Más rápido, pero deja el proyecto anclado a una
+   versión vieja.
+
+Mientras tanto la placa sigue funcionando con normalidad: el FPGA es volátil y
+la **flash conserva la v0.14.0 intacta**. Basta con desenchufar y volver a
+enchufar.
+
 ### Cómo se construye
 
 ```bash
 source vendor/quartus_env.sh                       # Quartus 20.1.1 + Nios II
 cd vendor/bladeRF/hdl/quartus
 
-./build_bladerf.sh -b bladeRF-micro -r hosted -s A9 -l gen    # minutos: valida toolchain
-./build_bladerf.sh -b bladeRF-micro -r hosted -s A9           # horas: bitstream
+./build_bladerf.sh -b bladeRF-micro -r hosted -s A9 -l gen    # ~1 min: valida toolchain
+./build_bladerf.sh -b bladeRF-micro -r hosted -s A9           # ~6 min: bitstream
 ```
+
+La salida va a `hostedxA9-<fecha>/hostedxA9.rbf`. Con `-D` va a `hostedxA9/`
+**sin** fecha — que es lo único que significa esa opción.
 
 > **`-D` no significa «build completo».** Significa «el nombre del directorio de
 > salida no llevará la fecha». El build completo es `-l full`, que ya es el

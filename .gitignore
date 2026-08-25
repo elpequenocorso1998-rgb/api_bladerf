@@ -47,3 +47,5 @@ fpga/sim/work/
 fpga/logs/
 # Descargas del instalador de Quartus (GB) y árbol de build
 vendor/quartus_dl/
+# Bitstreams compilados (12 MB cada uno). Se regeneran con el build.
+fpga/bitstreams/

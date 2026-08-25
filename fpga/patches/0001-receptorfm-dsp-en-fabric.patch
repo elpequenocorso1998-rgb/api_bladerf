@@ -1,0 +1,402 @@
+diff --git a/hdl/fpga/platforms/bladerf-micro/bladerf-hosted.qip b/hdl/fpga/platforms/bladerf-micro/bladerf-hosted.qip
+index 2a97c1c..8337442 100644
+--- a/hdl/fpga/platforms/bladerf-micro/bladerf-hosted.qip
++++ b/hdl/fpga/platforms/bladerf-micro/bladerf-hosted.qip
+@@ -33,6 +33,28 @@ set_global_assignment -name VHDL_FILE [file normalize [file join $nuand_ip trigg
+ set_global_assignment -name QIP_FILE  [file normalize [file join $nuand_ip pll_reset/pll_reset.qip]]
+ set_global_assignment -name VHDL_FILE [file normalize [file join $nuand_ip ps_sync/vhdl/ps_sync.vhd]]
+ 
++# receptorFM: DSP en fabric
++# ------------------------------------------------------------------
++# Los bloques propios viven FUERA del arbol de Nuand (en fpga/ip/receptorfm)
++# para que un `git pull` de Nuand no los pise y para que se puedan compilar y
++# simular por separado. Aqui solo se referencian.
++#
++# nco.vhd y cordic.vhd son de Nuand pero NO estaban en este qip: el diseno
++# hosted no los usaba. nco_mixer.vhd depende de work.nco_p, asi que hay que
++# incluirlos. Van antes, en orden de dependencia.
++set receptorfm [file normalize [file join $here ../../../../../../fpga/ip/receptorfm/synthesis]]
++
++set_global_assignment -name VHDL_FILE [file normalize [file join $nuand_ip   synthesis/cordic.vhd]]
++set_global_assignment -name VHDL_FILE [file normalize [file join $nuand_ip   synthesis/nco.vhd]]
++set_global_assignment -name VHDL_FILE [file normalize [file join $receptorfm receptorfm_dsp_p.vhd]]
++set_global_assignment -name VHDL_FILE [file normalize [file join $receptorfm cic_decimator.vhd]]
++set_global_assignment -name VHDL_FILE [file normalize [file join $receptorfm cic_interpolator.vhd]]
++set_global_assignment -name VHDL_FILE [file normalize [file join $receptorfm nco_mixer.vhd]]
++set_global_assignment -name VHDL_FILE [file normalize [file join $receptorfm power_meter.vhd]]
++set_global_assignment -name VHDL_FILE [file normalize [file join $receptorfm receptorfm_ctrl.vhd]]
++set_global_assignment -name VHDL_FILE [file normalize [file join $receptorfm receptorfm_rx_chain.vhd]]
++set_global_assignment -name VHDL_FILE [file normalize [file join $receptorfm receptorfm_tx_chain.vhd]]
++
+ # Implementation Details
+ set_global_assignment -name VHDL_FILE [file normalize [file join $common_dir vhdl/fx3_gpif_p.vhd]]
+ set_global_assignment -name VHDL_FILE [file normalize [file join $common_dir vhdl/fx3_gpif.vhd]]
+diff --git a/hdl/fpga/platforms/bladerf-micro/constraints/bladerf.sdc b/hdl/fpga/platforms/bladerf-micro/constraints/bladerf.sdc
+index 85b16c3..1ef438a 100644
+--- a/hdl/fpga/platforms/bladerf-micro/constraints/bladerf.sdc
++++ b/hdl/fpga/platforms/bladerf-micro/constraints/bladerf.sdc
+@@ -93,3 +93,29 @@ set_false_path -from {*x_tamer|hold_time[*]} -to {*x_tamer|compare_time[*]}
+ # Mini Expansion Port (J51)
+ set_false_path -from [get_ports mini_exp*] -to *
+ set_false_path -from *                     -to [get_ports mini_exp*]
++
++# ---------------------------------------------------------------------------
++# receptorFM: cruces de dominio de reloj de receptorfm_ctrl
++# ---------------------------------------------------------------------------
++# Los registros de control se escriben en sys_clock y se consumen en rx_clock
++# o tx_clock. El cruce es ASINCRONO POR DISENO y esta protegido con la
++# estructura estandar: el valor se mantiene estable, un bit `req` se conmuta,
++# se sincroniza con 2 FF y el valor se captura 3 ciclos DESPUES de ver el
++# flanco, cuando ya lleva mucho tiempo quieto.
++#
++# El analizador de tiempos no sabe nada de ese protocolo e intenta cronometrar
++# el cruce como si fuera sincrono, lo que da violaciones sin sentido (-8,4 ns
++# sobre caminos que nunca se muestrean cerca del flanco). Sin esto el diseno
++# NO cierra timing, y el problema no es la logica: es la restriccion que
++# falta.
++#
++# Mismo idioma que usa Nuand mas arriba para sus propios sincronizadores
++# (`set_false_path -from [get_registers {*source_holding[*]}] -to *`), pero
++# apuntando al DESTINO, que es mas preciso: solo se corta la primera etapa del
++# sincronizador, y todo lo que hay detras se sigue cronometrando normalmente.
++set_false_path -to [get_registers {receptorfm_ctrl:*|*_s1[*]}]
++set_false_path -to [get_registers {receptorfm_ctrl:*|*_r1}]
++set_false_path -to [get_registers {receptorfm_ctrl:*|res_power1[*]}]
++set_false_path -to [get_registers {receptorfm_ctrl:*|res_peak1[*]}]
++set_false_path -to [get_registers {receptorfm_ctrl:*|res_clips1[*]}]
++set_false_path -to [get_registers {receptorfm_ctrl:*|res_req1}]
+diff --git a/hdl/fpga/platforms/bladerf-micro/vhdl/bladerf-hosted.vhd b/hdl/fpga/platforms/bladerf-micro/vhdl/bladerf-hosted.vhd
+index 4818f26..4874bdf 100644
+--- a/hdl/fpga/platforms/bladerf-micro/vhdl/bladerf-hosted.vhd
++++ b/hdl/fpga/platforms/bladerf-micro/vhdl/bladerf-hosted.vhd
+@@ -181,6 +181,21 @@ architecture hosted_bladerf of bladerf is
+     signal wbm_wb_stb_o           : std_logic;
+     signal wbm_wb_ack_i           : std_logic;
+     signal wbm_wb_cyc_o           : std_logic;
++
++    -- receptorFM: control de los bloques DSP en fabric. Salen de
++    -- receptorfm_ctrl ya sincronizados a rx_clock / tx_clock.
++    signal rfm_rx_decimation      : unsigned(15 downto 0);
++    signal rfm_rx_shift           : unsigned(7 downto 0);
++    signal rfm_rx_dphase          : signed(15 downto 0);
++    signal rfm_pm_window          : unsigned(23 downto 0);
++    signal rfm_pm_clip_threshold  : unsigned(15 downto 0);
++    signal rfm_pm_power           : unsigned(55 downto 0);
++    signal rfm_pm_peak            : unsigned(15 downto 0);
++    signal rfm_pm_clips           : unsigned(23 downto 0);
++    signal rfm_pm_valid           : std_logic;
++    signal rfm_tx_interpolation   : unsigned(15 downto 0);
++    signal rfm_tx_shift           : unsigned(7 downto 0);
++    signal rfm_tx_dphase          : signed(15 downto 0);
+ begin
+ 
+     U_rx_pkt_gen : entity work.rx_packet_generator
+@@ -468,6 +483,54 @@ begin
+         );
+ 
+     -- FX3 UART
++    -- ------------------------------------------------------------------
++    -- receptorFM: esclavo Wishbone de control
++    -- ------------------------------------------------------------------
++    -- En la revision hosted el bus wbm del sistema Nios NO esta conectado a
++    -- nada: las senales wbm_wb_* cuelgan y wbm_wb_ack_i se queda sin
++    -- conductor. La sintesis del diseno base lo confirma eliminando el FIFO
++    -- del wishbone_master por falta de consumidor. Es decir: el bus es libre.
++    --
++    -- El reloj y el reset del bus los pone el ESCLAVO (asi esta hecho el IP
++    -- wishbone_master de Nuand), asi que hay que conducirlos desde aqui. Con
++    -- ambos lados en sys_clock el FIFO de cruce de dominios del master queda
++    -- sin trabajo y el protocolo se reduce a un esclavo Wishbone de un ciclo.
++    wbm_wb_clk_i <= sys_clock;
++    wbm_wb_rst_i <= sys_reset;
++
++    U_receptorfm_ctrl : entity work.receptorfm_ctrl
++        port map (
++            wb_clk            => wbm_wb_clk_i,
++            wb_rst            => wbm_wb_rst_i,
++            wb_adr            => wbm_wb_adr_o,
++            wb_dat_o          => wbm_wb_dat_o,
++            wb_dat_i          => wbm_wb_dat_i,
++            wb_we             => wbm_wb_we_o,
++            wb_sel            => wbm_wb_sel_o,
++            wb_stb            => wbm_wb_stb_o,
++            wb_ack            => wbm_wb_ack_i,
++            wb_cyc            => wbm_wb_cyc_o,
++
++            rx_clk            => rx_clock,
++            rx_rst            => rx_reset,
++            rx_decimation     => rfm_rx_decimation,
++            rx_shift          => rfm_rx_shift,
++            rx_dphase         => rfm_rx_dphase,
++            pm_window_len     => rfm_pm_window,
++            pm_clip_threshold => rfm_pm_clip_threshold,
++            pm_power_sum      => rfm_pm_power,
++            pm_peak_mag       => rfm_pm_peak,
++            pm_clip_count     => rfm_pm_clips,
++            pm_result_valid   => rfm_pm_valid,
++
++            tx_clk            => tx_clock,
++            tx_rst            => tx_reset,
++            tx_interpolation  => rfm_tx_interpolation,
++            tx_shift          => rfm_tx_shift,
++            tx_dphase         => rfm_tx_dphase
++        );
++
++
+     command_serial_in <= fx3_uart_txd       when sys_reset = '0' else '1';
+     fx3_uart_rxd      <= command_serial_out when sys_reset = '0' else 'Z';
+ 
+@@ -603,7 +666,12 @@ begin
+ 
+             -- RFFE Interface
+             dac_controls         => dac_controls,
+-            dac_streams          => dac_streams
++            dac_streams          => dac_streams,
++
++            -- receptorFM
++            rfm_interpolation    => rfm_tx_interpolation,
++            rfm_shift            => rfm_tx_shift,
++            rfm_dphase           => rfm_tx_dphase
+         );
+ 
+     dac_assignment_proc : process( all )
+@@ -685,7 +753,18 @@ begin
+ 
+             -- RFFE Interface
+             adc_controls           => adc_controls,
+-            adc_streams            => adc_streams
++            adc_streams            => adc_streams,
++
++            -- receptorFM
++            rfm_decimation         => rfm_rx_decimation,
++            rfm_shift              => rfm_rx_shift,
++            rfm_dphase             => rfm_rx_dphase,
++            rfm_pm_window          => rfm_pm_window,
++            rfm_pm_clip_threshold  => rfm_pm_clip_threshold,
++            rfm_pm_power           => rfm_pm_power,
++            rfm_pm_peak            => rfm_pm_peak,
++            rfm_pm_clips           => rfm_pm_clips,
++            rfm_pm_valid           => rfm_pm_valid
+         );
+ 
+     adc_assignment_proc : process( all )
+diff --git a/hdl/fpga/platforms/bladerf-micro/vhdl/rx.vhd b/hdl/fpga/platforms/bladerf-micro/vhdl/rx.vhd
+index 5ff34e3..41147cf 100644
+--- a/hdl/fpga/platforms/bladerf-micro/vhdl/rx.vhd
++++ b/hdl/fpga/platforms/bladerf-micro/vhdl/rx.vhd
+@@ -90,7 +90,21 @@ entity rx is
+ 
+         -- RFFE Interface
+         adc_controls           : in    sample_controls_t(0 to NUM_STREAMS-1) := (others => SAMPLE_CONTROL_DISABLE);
+-        adc_streams            : in    sample_streams_t(0 to NUM_STREAMS-1)  := (others => ZERO_SAMPLE)
++        adc_streams            : in    sample_streams_t(0 to NUM_STREAMS-1)  := (others => ZERO_SAMPLE);
++
++        -- receptorFM: control del DSP en fabric y resultados del power meter.
++        -- Todos llevan valor por defecto, y el valor por defecto es el BYPASS:
++        -- si nadie los conecta, esta entidad se comporta exactamente como la
++        -- de Nuand. Eso hace que el cambio sea reversible sin tocar nada mas.
++        rfm_decimation         : in    unsigned(15 downto 0) := to_unsigned(1, 16);
++        rfm_shift              : in    unsigned(7 downto 0)  := (others => '0');
++        rfm_dphase             : in    signed(15 downto 0)   := (others => '0');
++        rfm_pm_window          : in    unsigned(23 downto 0) := to_unsigned(1, 24);
++        rfm_pm_clip_threshold  : in    unsigned(15 downto 0) := to_unsigned(32767, 16);
++        rfm_pm_power           : out   unsigned(55 downto 0) := (others => '0');
++        rfm_pm_peak            : out   unsigned(15 downto 0) := (others => '0');
++        rfm_pm_clips           : out   unsigned(23 downto 0) := (others => '0');
++        rfm_pm_valid           : out   std_logic := '0'
+     );
+ end entity;
+ 
+@@ -127,6 +141,14 @@ architecture arch of rx is
+     signal trigger_signal_out       : std_logic;
+     signal trigger_signal_out_sync  : std_logic;
+ 
++    -- Salida de la cadena de receptorFM. Es lo que entra al fifo_writer en
++    -- lugar de mux_streams: el stream 0 (RX1) pasa por el DSP en fabric y el
++    -- resto pasa sin tocar.
++    signal chain_streams            : sample_streams_t(adc_streams'range) := (others => ZERO_SAMPLE);
++    signal chain_i                  : signed(15 downto 0);
++    signal chain_q                  : signed(15 downto 0);
++    signal chain_valid              : std_logic;
++
+ begin
+ 
+     rx_mux_mode            <= rx_mux_mode_t'val(to_integer(rx_mux_sel));
+@@ -223,6 +245,60 @@ begin
+         );
+ 
+ 
++    -- ------------------------------------------------------------------
++    -- receptorFM: DSP en fabric sobre el stream 0 (RX1)
++    -- ------------------------------------------------------------------
++    -- Se intercala entre el mux y el fifo_writer. Solo el stream 0: los casos
++    -- de uso reales (FM, OFDM, barrido GSM) usan RX1, y duplicar la cadena
++    -- costaria el doble de logica para nada.
++    --
++    -- El fifo_writer hace write_req = OR(data_v) de los canales habilitados,
++    -- asi que un out_valid de un ciclo encaja tal cual: no hace falta tocar
++    -- nada mas aguas abajo.
++    U_receptorfm_rx : entity work.receptorfm_rx_chain
++        generic map (
++            SAMPLE_WIDTH => 16,
++            N_STAGES     => 4,
++            M_DELAY      => 1,
++            R_MAX        => 64,
++            ACCUM_WIDTH  => 56
++        )
++        port map (
++            clock           => rx_clock,
++            reset           => rx_reset,
++
++            decimation      => rfm_decimation,
++            out_shift       => rfm_shift,
++            dphase          => rfm_dphase,
++            pm_window_len   => rfm_pm_window,
++            pm_clip_thresh  => rfm_pm_clip_threshold,
++
++            in_i            => mux_streams(0).data_i,
++            in_q            => mux_streams(0).data_q,
++            in_valid        => mux_streams(0).data_v,
++
++            out_i           => chain_i,
++            out_q           => chain_q,
++            out_valid       => chain_valid,
++
++            pm_power_sum    => rfm_pm_power,
++            pm_peak_mag     => rfm_pm_peak,
++            pm_clip_count   => rfm_pm_clips,
++            pm_result_valid => rfm_pm_valid
++        );
++
++    chain_streams(0).data_i <= chain_i;
++    chain_streams(0).data_q <= chain_q;
++    chain_streams(0).data_v <= chain_valid;
++
++    -- Los demas streams no pasan por el DSP.
++    U_passthrough : for i in chain_streams'range generate
++        untouched : if i /= 0 generate
++            chain_streams(i) <= mux_streams(i);
++        end generate;
++    end generate;
++
++
+     -- Sample bridge
+     U_fifo_writer : entity work.fifo_writer
+         generic map (
+@@ -260,7 +336,7 @@ begin
+             meta_fifo_write     =>  meta_fifo.wreq,
+ 
+             in_sample_controls  =>  adc_controls,
+-            in_samples          =>  mux_streams,
++            in_samples          =>  chain_streams,
+ 
+             overflow_led        =>  rx_overflow_led,
+             overflow_count      =>  open,
+diff --git a/hdl/fpga/platforms/bladerf-micro/vhdl/tx.vhd b/hdl/fpga/platforms/bladerf-micro/vhdl/tx.vhd
+index cf004e6..9fbe52f 100644
+--- a/hdl/fpga/platforms/bladerf-micro/vhdl/tx.vhd
++++ b/hdl/fpga/platforms/bladerf-micro/vhdl/tx.vhd
+@@ -83,7 +83,14 @@ entity tx is
+ 
+         -- RFFE Interface
+         dac_controls         : in    sample_controls_t(0 to NUM_STREAMS-1) := (others => SAMPLE_CONTROL_DISABLE);
+-        dac_streams          : out   sample_streams_t(0 to NUM_STREAMS-1)  := (others => ZERO_SAMPLE)
++        dac_streams          : out   sample_streams_t(0 to NUM_STREAMS-1)  := (others => ZERO_SAMPLE);
++
++        -- receptorFM: control del DSP en fabric. Los valores por defecto son
++        -- el BYPASS, asi que sin conectar nada esta entidad se comporta
++        -- exactamente como la de Nuand.
++        rfm_interpolation    : in    unsigned(15 downto 0) := to_unsigned(1, 16);
++        rfm_shift            : in    unsigned(7 downto 0)  := (others => '0');
++        rfm_dphase           : in    signed(15 downto 0)   := (others => '0')
+     );
+ end entity;
+ 
+@@ -99,6 +106,15 @@ architecture arch of tx is
+     signal sample_fifo_holdoff            : std_logic;
+     signal sample_fifo_holdoff_i          : std_logic;
+ 
++    -- receptorFM: salida del fifo_reader antes del DSP, y el data_req gateado
++    -- que se le devuelve (ver la nota sobre contrapresion mas abajo).
++    signal reader_streams                 : sample_streams_t(0 to NUM_STREAMS-1) := (others => ZERO_SAMPLE);
++    signal reader_controls                : sample_controls_t(0 to NUM_STREAMS-1) := (others => SAMPLE_CONTROL_DISABLE);
++    signal rfm_in_ready                   : std_logic := '1';
++    signal rfm_out_i                      : signed(15 downto 0);
++    signal rfm_out_q                      : signed(15 downto 0);
++    signal rfm_out_valid                  : std_logic;
++
+ begin
+ 
+     set_timestamp_reset : process(tx_clock, tx_reset)
+@@ -236,14 +252,69 @@ begin
+             meta_fifo_data      =>  meta_fifo.rdata,
+             meta_fifo_read      =>  meta_fifo.rreq,
+ 
+-            in_sample_controls  =>  dac_controls,
+-            out_samples         =>  dac_streams,
++            in_sample_controls  =>  reader_controls,
++            out_samples         =>  reader_streams,
+ 
+             underflow_led       =>  tx_underflow_led,
+             underflow_count     =>  open,
+             underflow_duration  =>  x"ffff"
+         );
+ 
++    -- ------------------------------------------------------------------
++    -- receptorFM: DSP en fabric sobre el stream 0 (TX1)
++    -- ------------------------------------------------------------------
++    -- CONTRAPRESION: el fifo_reader de Nuand NO la tiene. Lee del FIFO al
++    -- ritmo de tx_clock siempre que fifo_empty=0 y data_req este alto, y no
++    -- mira si aguas abajo alguien puede recibir. El interpolador SI puede
++    -- estar ocupado, asi que se le gatea el data_req del stream 0 con su
++    -- in_ready. Sin esto el reader sacaria muestras que el interpolador no
++    -- puede aceptar y se perderian sin dar ningun error.
++    --
++    -- Con interpolation=1 el interpolador esta siempre listo, in_ready se
++    -- queda alto y el reader funciona igual que hoy.
++    gate_data_req : process(all)
++    begin
++        reader_controls <= dac_controls;
++        reader_controls(0).data_req <= dac_controls(0).data_req and rfm_in_ready;
++    end process;
++
++    U_receptorfm_tx : entity work.receptorfm_tx_chain
++        generic map (
++            SAMPLE_WIDTH => 16,
++            N_STAGES     => 4,
++            M_DELAY      => 1,
++            R_MAX        => 64
++        )
++        port map (
++            clock         => tx_clock,
++            reset         => tx_reset,
++
++            interpolation => rfm_interpolation,
++            out_shift     => rfm_shift,
++            dphase        => rfm_dphase,
++
++            in_i          => reader_streams(0).data_i,
++            in_q          => reader_streams(0).data_q,
++            in_valid      => reader_streams(0).data_v,
++            in_ready      => rfm_in_ready,
++
++            out_i         => rfm_out_i,
++            out_q         => rfm_out_q,
++            out_valid     => rfm_out_valid
++        );
++
++    dac_streams(0).data_i <= rfm_out_i;
++    dac_streams(0).data_q <= rfm_out_q;
++    dac_streams(0).data_v <= rfm_out_valid;
++
++    -- Los demas streams no pasan por el DSP.
++    U_tx_passthrough : for i in reader_streams'range generate
++        untouched : if i /= 0 generate
++            dac_streams(i) <= reader_streams(i);
++        end generate;
++    end generate;
++
++
+     txtrig : entity work.trigger(async)
+         generic map (
+             DEFAULT_OUTPUT  => '1'

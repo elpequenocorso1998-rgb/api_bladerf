@@ -74,6 +74,30 @@ architecture arch of power_meter is
     signal clips      : unsigned(23 downto 0) := (others => '0');
     signal count      : unsigned(23 downto 0) := (others => '0');
 
+    -- CAUCE DE ENTRADA
+    -- ---------------
+    -- Antes se hacia todo en un ciclo: dos safe_abs, dos multiplicaciones de
+    -- 16x16, la suma de los cuadrados y el acumulado de ACCUM_WIDTH bits.
+    -- Medido: 12,568 ns de camino combinacional contra un reloj RX de 8 ns.
+    -- No cerraba timing.
+    --
+    -- Ahora la primera etapa calcula |I|, |Q|, |I|^2+|Q|^2, el candidato a
+    -- pico y la marca de saturacion; la segunda acumula y lleva la ventana.
+    -- La ventana la cuenta la SEGUNDA etapa, asi que la muestra que la cierra
+    -- sigue entrando en el resultado: la semantica no cambia, solo el retardo.
+    -- Etapa 0: magnitudes. Se registra ANTES de multiplicar porque el camino
+    -- safe_abs -> multiplicacion 16x16 -> suma no cabia en un ciclo de 8 ns.
+    signal s0_absi   : unsigned(SAMPLE_WIDTH-1 downto 0) := (others => '0');
+    signal s0_absq   : unsigned(SAMPLE_WIDTH-1 downto 0) := (others => '0');
+    signal s0_absmax : unsigned(SAMPLE_WIDTH-1 downto 0) := (others => '0');
+    signal s0_clip   : std_logic := '0';
+    signal s0_valid  : std_logic := '0';
+
+    signal s1_sq     : unsigned(2*SAMPLE_WIDTH downto 0) := (others => '0');
+    signal s1_absmax : unsigned(SAMPLE_WIDTH-1 downto 0) := (others => '0');
+    signal s1_clip   : std_logic := '0';
+    signal s1_valid  : std_logic := '0';
+
     --! |x| con cuidado: el negativo más negativo (-2^15) no tiene positivo
     --! representable en 16 bits, así que se satura a 2^15-1 en vez de dar la
     --! vuelta al signo (que es lo que haría un abs() ingenuo).
@@ -107,32 +131,75 @@ begin
             peak         <= (others => '0');
             clips        <= (others => '0');
             count        <= (others => '0');
+            s0_absi      <= (others => '0');
+            s0_absq      <= (others => '0');
+            s0_absmax    <= (others => '0');
+            s0_clip      <= '0';
+            s0_valid     <= '0';
+            s1_sq        <= (others => '0');
+            s1_absmax    <= (others => '0');
+            s1_clip      <= '0';
+            s1_valid     <= '0';
             power_sum    <= (others => '0');
             peak_mag     <= (others => '0');
             clip_count   <= (others => '0');
             result_valid <= '0';
 
         elsif rising_edge(clock) then
+            s0_valid     <= '0';
+            s1_valid     <= '0';
             result_valid <= '0';
 
+            -- --- Etapa 0: magnitudes, pico y saturacion ---
             if in_valid = '1' then
                 abs_i := safe_abs(in_i);
                 abs_q := safe_abs(in_q);
-                sq    := resize(abs_i * abs_i, sq'length)
-                       + resize(abs_q * abs_q, sq'length);
 
-                -- Se calcula primero el estado que INCLUYE la muestra actual,
-                -- y solo después se decide si se publica o se acumula. Así la
-                -- muestra que cierra la ventana entra en el resultado en vez
-                -- de perderse o contarse en la ventana siguiente.
-                new_accum := accum + resize(sq, ACCUM_WIDTH);
+                s0_absi <= abs_i;
+                s0_absq <= abs_q;
+
+                if abs_i > abs_q then
+                    s0_absmax <= abs_i;
+                else
+                    s0_absmax <= abs_q;
+                end if;
+
+                -- Umbral con >=: el valor exacto del umbral CUENTA como
+                -- saturado. Con > se perderia justo el caso limite.
+                if abs_i >= clip_threshold or abs_q >= clip_threshold then
+                    s0_clip <= '1';
+                else
+                    s0_clip <= '0';
+                end if;
+
+                s0_valid <= '1';
+            end if;
+
+            -- --- Etapa 1: cuadrados y suma ---
+            if s0_valid = '1' then
+                sq := resize(s0_absi * s0_absi, sq'length)
+                    + resize(s0_absq * s0_absq, sq'length);
+                s1_sq     <= sq;
+                s1_absmax <= s0_absmax;
+                s1_clip   <= s0_clip;
+                s1_valid  <= '1';
+            end if;
+
+            -- --- Etapa 2: acumulado y ventana ---
+            -- Se calcula primero el estado que INCLUYE la muestra actual, y
+            -- solo despues se decide si se publica o se acumula. Asi la
+            -- muestra que cierra la ventana entra en el resultado en vez de
+            -- perderse o contarse en la ventana siguiente.
+            if s1_valid = '1' then
+                new_accum := accum + resize(s1_sq, ACCUM_WIDTH);
 
                 new_peak := peak;
-                if abs_i > new_peak then new_peak := abs_i; end if;
-                if abs_q > new_peak then new_peak := abs_q; end if;
+                if s1_absmax > new_peak then
+                    new_peak := s1_absmax;
+                end if;
 
                 new_clips := clips;
-                if abs_i >= clip_threshold or abs_q >= clip_threshold then
+                if s1_clip = '1' then
                     new_clips := clips + 1;
                 end if;
 

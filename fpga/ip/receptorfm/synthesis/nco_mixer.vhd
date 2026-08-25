@@ -80,6 +80,14 @@ architecture arch of nco_mixer is
     signal sample_i : signed(SAMPLE_WIDTH-1 downto 0) := (others => '0');
     signal sample_q : signed(SAMPLE_WIDTH-1 downto 0) := (others => '0');
 
+    -- Cauce de salida: la multiplicacion compleja (cuatro productos y dos
+    -- sumas) y luego el desplazamiento y la saturacion no caben en un ciclo
+    -- de 8 ns. Se registra el producto en medio. Solo cambia el retardo: la
+    -- secuencia de salida es la misma.
+    signal prod_i_r : signed(SAMPLE_WIDTH + 16 downto 0) := (others => '0');
+    signal prod_q_r : signed(SAMPLE_WIDTH + 16 downto 0) := (others => '0');
+    signal prod_v   : std_logic := '0';
+
 begin
 
     nco_in.dphase <= dphase;
@@ -115,19 +123,31 @@ begin
         variable prod_q : signed(SAMPLE_WIDTH + 16 downto 0);
     begin
         if reset = '1' then
+            prod_i_r  <= (others => '0');
+            prod_q_r  <= (others => '0');
+            prod_v    <= '0';
             out_i     <= (others => '0');
             out_q     <= (others => '0');
             out_valid <= '0';
         elsif rising_edge(clock) then
+            prod_v    <= '0';
             out_valid <= '0';
+
+            -- Etapa 1: los cuatro productos y las dos sumas.
             if nco_out.valid = '1' then
                 prod_i := resize(sample_i * nco_out.re, prod_i'length)
                         - resize(sample_q * nco_out.im, prod_i'length);
                 prod_q := resize(sample_i * nco_out.im, prod_q'length)
                         + resize(sample_q * nco_out.re, prod_q'length);
+                prod_i_r <= prod_i;
+                prod_q_r <= prod_q;
+                prod_v   <= '1';
+            end if;
 
-                out_i     <= saturate(shift_right(prod_i, SCALE_SHIFT), SAMPLE_WIDTH);
-                out_q     <= saturate(shift_right(prod_q, SCALE_SHIFT), SAMPLE_WIDTH);
+            -- Etapa 2: escala y saturacion.
+            if prod_v = '1' then
+                out_i     <= saturate(shift_right(prod_i_r, SCALE_SHIFT), SAMPLE_WIDTH);
+                out_q     <= saturate(shift_right(prod_q_r, SCALE_SHIFT), SAMPLE_WIDTH);
                 out_valid <= '1';
             end if;
         end if;

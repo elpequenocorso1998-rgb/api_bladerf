@@ -242,3 +242,59 @@ entorno (`libtorchaudio.abi3.so` no carga) y se desinstaló a propósito.
   cabeceras, overlay de atajos de teclado (`?`), barras de señal en la
   cabecera, tokens de color más ricos con profundidad (sombras, glow),
   micro-interacciones en botones.
+
+## Sesión 2026-08-25: DSP dentro del FPGA
+
+- **API y FM verificados**: 85 tests en verde (incluido el de caudal) y una
+  grabación real de 10 s a 94,9 MHz analizada: 65 % de energía por debajo de
+  300 Hz, caída por encima de 8 kHz, nada por encima de 15 kHz y 35 % de
+  modulación de envolvente a 0,5–12 Hz. Es audio real, no estática.
+- **Quartus 20.1.1 operativo**, part `5CEBA9F23C8` reconocido. Build base del
+  diseño de Nuand **sin tocar**: correcto, 6 min 20 s, 6 % ALMs, timing con
+  holgura positiva (setup +0,460 ns).
+- **Vía de control Wishbone confirmada de punta a punta**: el `system.h`
+  generado define `WISHBONE_MASTER_0_BASE 0x10000000`, y la síntesis del
+  diseño base **elimina** el FIFO del `wishbone_master` por falta de
+  consumidor — el bus estaba libre, como se suponía.
+- **Cadena DSP integrada** en `rx.vhd`, `tx.vhd` y `bladerf-hosted.vhd`, con
+  los puertos nuevos por defecto en bypass.
+- **Cerrar timing costó cinco iteraciones.** El diseño arrancó en **−8,455 ns**
+  de setup. Por orden:
+  1. Los cruces de dominio de `receptorfm_ctrl` se cronometraban como si
+     fueran síncronos → `set_false_path` a la primera etapa de cada
+     sincronizador (idioma que ya usa Nuand). −8,455 → −7,059.
+  2. CIC diezmador: peines + desplazamiento variable + saturación en un ciclo
+     (14,885 ns contra un reloj de 8 ns) → segmentado. −7,059 → −4,785.
+  3. Power meter: `abs` + multiplicación + acumulado de 56 bits → 3 etapas.
+     −4,785 → −1,689 → −1,471.
+  4. `nco_mixer`: multiplicación compleja + escala + saturación → 2 etapas.
+     −1,471 → −0,560.
+  5. Interpolador: el restador `interp_act - 1` estaba delante de la cadena de
+     peines → precalculado en registro. −0,560 → −0,162. Separar
+     desplazamiento de saturación en ambos CIC: → −0,023. **Semilla 2 del
+     fitter: +0,211 ns, cierra.**
+
+  ⚠️ El margen es de **0,211 ns y depende de la semilla**. Si se toca algo del
+  dominio RX, hay que volver a mirar el timing. Lo correcto a medio plazo es
+  seguir segmentando, no depender de la semilla.
+
+### ⛔ Bloqueo: el árbol `vendor/bladeRF` es v0.16.0
+
+El bitstream propio **carga bien y entrega el 25 % de las muestras**. El
+bitstream base — **Nuand sin una sola línea nuestra, compilado aquí** — da
+exactamente el mismo 25 %. Luego **no es el DSP: es la versión del árbol**,
+que es la v0.16.0 contra una libbladeRF 2.5.0 que no la entiende. Es el mismo
+desastre documentado más arriba, ahora desde el lado del código fuente.
+
+Para desbloquear: actualizar libbladeRF a la 2025.10, o compilar el árbol en
+v0.14.0. **Y volver a medir el caudal.**
+
+La placa no ha quedado tocada: nunca se escribió flash (`-l`, nunca `-L`), así
+que **desenchufar y enchufar la devuelve a la v0.14.0** de fábrica.
+
+### Trampa nueva
+
+`build_bladerf.sh` **sin** `-D` deja la salida en `hostedxA9-<fecha>/`. El
+directorio `hostedxA9/` se queda con el bitstream de un build anterior, y es
+facilísimo cargar el equivocado (pasó en esta sesión: el `md5sum` coincidía
+con el del build base). **Comparar el md5 antes de cargar.**

@@ -163,9 +163,9 @@ architecture arch of receptorfm_ctrl is
             when "00000000000000000000000000100100" =>  -- 0x24
                 return std_logic_vector(x"00" & power_hi);
             when "00000000000000000000000000101000" =>  -- 0x28
-                return x"0000" & x"0000" & std_logic_vector(peak);
+                return x"0000" & std_logic_vector(peak);
             when "00000000000000000000000000101100" =>  -- 0x2C
-                return x"0000" & std_logic_vector(clips);
+                return x"00" & std_logic_vector(clips);
             when "00000000000000000000000000110000" =>  -- 0x30
                 st := x"00000100";  -- minor = 1, major = 0
                 st(0) := newres;
@@ -176,6 +176,70 @@ architecture arch of receptorfm_ctrl is
                 return x"DEADBEEF";
         end case;
     end function;
+
+
+    -- =================================================================
+    -- CDC salida: sys -> dominio RX.
+    -- Cada palabra: 2 FF del valor, 2 FF del bit de peticion, y al ver el
+    -- flanco, 3 ciclos despues se actualiza el puerto.
+    -- =================================================================
+
+    signal rx_dec_s1, rx_dec_s2  : unsigned(15 downto 0);
+    signal rx_dec_r1, rx_dec_r2  : std_logic;
+    signal rx_dec_cnt            : unsigned(1 downto 0);
+    signal rx_shf_s1, rx_shf_s2  : unsigned(7 downto 0);
+    signal rx_shf_r1, rx_shf_r2  : std_logic;
+    signal rx_shf_cnt            : unsigned(1 downto 0);
+    signal rx_dph_s1, rx_dph_s2  : unsigned(15 downto 0);
+    signal rx_dph_r1, rx_dph_r2  : std_logic;
+    signal rx_dph_cnt            : unsigned(1 downto 0);
+    signal pm_win_s1, pm_win_s2  : unsigned(23 downto 0);
+    signal pm_win_r1, pm_win_r2  : std_logic;
+    signal pm_win_cnt            : unsigned(1 downto 0);
+    signal pm_thr_s1, pm_thr_s2  : unsigned(15 downto 0);
+    signal pm_thr_r1, pm_thr_r2  : std_logic;
+    signal pm_thr_cnt            : unsigned(1 downto 0);
+
+
+    -- =================================================================
+    -- CDC salida: sys -> dominio TX.
+    -- =================================================================
+
+    signal tx_int_s1, tx_int_s2  : unsigned(15 downto 0);
+    signal tx_int_r1, tx_int_r2  : std_logic;
+    signal tx_int_cnt            : unsigned(1 downto 0);
+    signal tx_shf_s1, tx_shf_s2  : unsigned(7 downto 0);
+    signal tx_shf_r1, tx_shf_r2  : std_logic;
+    signal tx_shf_cnt            : unsigned(1 downto 0);
+    signal tx_dph_s1, tx_dph_s2  : unsigned(15 downto 0);
+    signal tx_dph_r1, tx_dph_r2  : std_logic;
+    signal tx_dph_cnt            : unsigned(1 downto 0);
+
+
+    -- =================================================================
+    -- CDC entrada: dominio RX (power meter) -> sys.
+    -- =================================================================
+
+    signal res_power_d : unsigned(55 downto 0) := (others => '0');
+    signal res_peak_d  : unsigned(15 downto 0) := (others => '0');
+    signal res_clips_d : unsigned(23 downto 0) := (others => '0');
+    signal res_req_d   : std_logic := '0';
+
+    signal res_power1, res_power2 : unsigned(55 downto 0);
+    signal res_peak1,  res_peak2  : unsigned(15 downto 0);
+    signal res_clips1, res_clips2 : unsigned(23 downto 0);
+    signal res_req1,   res_req2   : std_logic;
+    signal res_cnt     : unsigned(1 downto 0) := "11";
+
+    -- Pulso de un ciclo: el host ha leido un registro de resultado y el flag
+    -- de "hay resultado nuevo" debe bajarse. Va por senal porque el flag lo
+    -- conduce sys_result y en VHDL un registro solo puede tener UN proceso
+    -- que lo escriba: si lo tocaran los dos, Quartus lo rechaza con
+    -- "Can't resolve multiple constant drivers".
+    signal result_clear : std_logic := '0';
+
+
+begin
 
     wb_slave : process(wb_clk, wb_rst)
     begin
@@ -191,13 +255,12 @@ architecture arch of receptorfm_ctrl is
             tx_int_reg   <= to_unsigned(1, 16);
             tx_shift_reg <= (others => '0');
             tx_dph_reg   <= (others => '0');
-            pm_power_hi  <= (others => '0');
-            pm_power_lo  <= (others => '0');
-            pm_peak_out  <= (others => '0');
-            pm_clips_out <= (others => '0');
-            result_new   <= '0';
+            result_clear <= '0';
+            -- pm_power_*, pm_peak_out, pm_clips_out y result_new NO se tocan
+            -- aqui: los conduce sys_result, que tiene su propio reset.
 
         elsif rising_edge(wb_clk) then
+            result_clear <= '0';
             if wb_stb = '1' and wb_cyc = '1' then
                 -- Transaccion presente en este ciclo: se lantea para el
                 -- ACK del ciclo siguiente.
@@ -212,7 +275,7 @@ architecture arch of receptorfm_ctrl is
                     -- Leer cualquier registro de resultado limpia el flag.
                     case wb_adr(7 downto 2) is
                         when "001000" | "001001" | "001010" | "001011" =>
-                            result_new <= '0';
+                            result_clear <= '1';
                         when others =>
                             null;
                     end case;
@@ -255,28 +318,6 @@ architecture arch of receptorfm_ctrl is
     wb_ack   <= pend_valid;
     wb_dat_i <= read_data when (pend_valid = '1' and pend_we = '0')
                 else (others => '0');
-
-    -- =================================================================
-    -- CDC salida: sys -> dominio RX.
-    -- Cada palabra: 2 FF del valor, 2 FF del bit de peticion, y al ver el
-    -- flanco, 3 ciclos despues se actualiza el puerto.
-    -- =================================================================
-
-    signal rx_dec_s1, rx_dec_s2  : unsigned(15 downto 0);
-    signal rx_dec_r1, rx_dec_r2  : std_logic;
-    signal rx_dec_cnt            : std_logic_vector(1 downto 0);
-    signal rx_shf_s1, rx_shf_s2  : unsigned(7 downto 0);
-    signal rx_shf_r1, rx_shf_r2  : std_logic;
-    signal rx_shf_cnt            : std_logic_vector(1 downto 0);
-    signal rx_dph_s1, rx_dph_s2  : unsigned(15 downto 0);
-    signal rx_dph_r1, rx_dph_r2  : std_logic;
-    signal rx_dph_cnt            : std_logic_vector(1 downto 0);
-    signal pm_win_s1, pm_win_s2  : unsigned(23 downto 0);
-    signal pm_win_r1, pm_win_r2  : std_logic;
-    signal pm_win_cnt            : std_logic_vector(1 downto 0);
-    signal pm_thr_s1, pm_thr_s2  : unsigned(15 downto 0);
-    signal pm_thr_r1, pm_thr_r2  : std_logic;
-    signal pm_thr_cnt            : std_logic_vector(1 downto 0);
 
     rx_sync : process(rx_clk, rx_rst)
     begin
@@ -361,20 +402,6 @@ architecture arch of receptorfm_ctrl is
         end if;
     end process;
 
-    -- =================================================================
-    -- CDC salida: sys -> dominio TX.
-    -- =================================================================
-
-    signal tx_int_s1, tx_int_s2  : unsigned(15 downto 0);
-    signal tx_int_r1, tx_int_r2  : std_logic;
-    signal tx_int_cnt            : std_logic_vector(1 downto 0);
-    signal tx_shf_s1, tx_shf_s2  : unsigned(7 downto 0);
-    signal tx_shf_r1, tx_shf_r2  : std_logic;
-    signal tx_shf_cnt            : std_logic_vector(1 downto 0);
-    signal tx_dph_s1, tx_dph_s2  : unsigned(15 downto 0);
-    signal tx_dph_r1, tx_dph_r2  : std_logic;
-    signal tx_dph_cnt            : std_logic_vector(1 downto 0);
-
     tx_sync : process(tx_clk, tx_rst)
     begin
         if tx_rst = '1' then
@@ -427,21 +454,6 @@ architecture arch of receptorfm_ctrl is
         end if;
     end process;
 
-    -- =================================================================
-    -- CDC entrada: dominio RX (power meter) -> sys.
-    -- =================================================================
-
-    signal res_power_d : unsigned(55 downto 0) := (others => '0');
-    signal res_peak_d  : unsigned(15 downto 0) := (others => '0');
-    signal res_clips_d : unsigned(23 downto 0) := (others => '0');
-    signal res_req_d   : std_logic := '0';
-
-    signal res_power1, res_power2 : unsigned(55 downto 0);
-    signal res_peak1,  res_peak2  : unsigned(15 downto 0);
-    signal res_clips1, res_clips2 : unsigned(23 downto 0);
-    signal res_req1,   res_req2   : std_logic;
-    signal res_cnt     : std_logic_vector(1 downto 0) := "11";
-
     rx_result : process(rx_clk, rx_rst)
     begin
         if rx_rst = '1' then
@@ -467,7 +479,19 @@ architecture arch of receptorfm_ctrl is
             res_clips1 <= (others => '0'); res_clips2 <= (others => '0');
             res_req1   <= '0'; res_req2   <= '0';
             res_cnt    <= "11";
+            pm_power_hi  <= (others => '0');
+            pm_power_lo  <= (others => '0');
+            pm_peak_out  <= (others => '0');
+            pm_clips_out <= (others => '0');
+            result_new   <= '0';
         elsif rising_edge(wb_clk) then
+            -- La limpieza va PRIMERO para que un resultado nuevo que llegue en
+            -- el mismo ciclo la pise: perder una medida es peor que devolver
+            -- la misma dos veces.
+            if result_clear = '1' then
+                result_new <= '0';
+            end if;
+
             res_power1 <= res_power_d; res_power2 <= res_power1;
             res_peak1  <= res_peak_d;  res_peak2  <= res_peak1;
             res_clips1 <= res_clips_d; res_clips2 <= res_clips1;

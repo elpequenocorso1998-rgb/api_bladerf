@@ -88,6 +88,32 @@ architecture arch of cic_decimator is
     signal sample_count : unsigned(15 downto 0) := (others => '0');
     signal decim_active : unsigned(15 downto 0) := to_unsigned(1, 16);
 
+    --! Mitad de los peines que se hacen en la primera etapa del cauce.
+    constant HALF : positive := (N_STAGES + 1) / 2;
+
+    -- CAUCE DE SALIDA
+    -- --------------
+    -- La version anterior hacia en UN SOLO ciclo: los N peines encadenados
+    -- (restas de ACC_W bits, una detras de otra), el desplazamiento variable
+    -- (un barrel shifter de ACC_W bits gobernado por out_shift) y la
+    -- saturacion. Medido por el analizador de tiempos: 14,885 ns de camino
+    -- combinacional contra un reloj RX de 8 ns. El diseno NO cerraba timing.
+    --
+    -- Ahora va en tres etapas. Cada muestra de la tasa baja sigue pasando por
+    -- todos los peines y en el mismo orden, asi que la SECUENCIA de salida es
+    -- identica: lo unico que cambia es que aparece tres ciclos mas tarde.
+    -- El caudal no cambia (una muestra por ciclo si R=1).
+    signal c1_data  : signed(ACC_W-1 downto 0) := (others => '0');
+    signal c1_valid : std_logic := '0';
+    signal c2_data  : signed(ACC_W-1 downto 0) := (others => '0');
+    signal c2_valid : std_logic := '0';
+
+    -- El desplazamiento variable (barrel shifter de ACC_W bits gobernado por
+    -- out_shift) y la saturacion tampoco caben juntos en un ciclo de 8 ns.
+    -- Se parten: primero desplazar, luego saturar.
+    signal c3_data  : signed(ACC_W-1 downto 0) := (others => '0');
+    signal c3_valid : std_logic := '0';
+
 begin
 
     process(clock, reset)
@@ -100,16 +126,25 @@ begin
             comb_delay   <= (others => (others => '0'));
             sample_count <= (others => '0');
             decim_active <= to_unsigned(1, 16);
+            c1_data      <= (others => '0');
+            c1_valid     <= '0';
+            c2_data      <= (others => '0');
+            c2_valid     <= '0';
+            c3_data      <= (others => '0');
+            c3_valid     <= '0';
             out_sample   <= (others => '0');
             out_valid    <= '0';
 
         elsif rising_edge(clock) then
+            c1_valid  <= '0';
+            c2_valid  <= '0';
+            c3_valid  <= '0';
             out_valid <= '0';
 
+            -- --- Etapa 0: integradores y diezmado, a ritmo de entrada ---
             if in_valid = '1' then
 
-                -- --- Cadena de integradores, a ritmo de entrada ---
-                -- Se deja desbordar a propósito: la aritmética modular de
+                -- Se deja desbordar a proposito: la aritmetica modular de
                 -- complemento a dos hace que integrador y peine se cancelen
                 -- exactamente, siempre que el acumulador tenga los bits de
                 -- crecimiento. Es la propiedad que hace funcionar al CIC.
@@ -120,33 +155,57 @@ begin
                     integrator(k) <= v_int;
                 end loop;
 
-                -- --- Diezmado ---
                 if sample_count >= decim_active - 1 then
                     sample_count <= (others => '0');
 
-                    -- Se recoge aquí el cambio de R pedido por software: solo
-                    -- en el límite de grupo, para no producir un salto de fase
+                    -- Se recoge aqui el cambio de R pedido por software: solo
+                    -- en el limite de grupo, para no producir un salto de fase
                     -- a mitad de una ventana.
                     if decimation >= 1 and decimation <= to_unsigned(R_MAX, 16) then
                         decim_active <= decimation;
                     end if;
 
-                    -- --- Cadena de peines, ya a ritmo bajo ---
+                    -- --- Etapa 1: primera mitad de los peines ---
                     v_comb := integrator(N_STAGES-1);
-                    for k in 0 to N_STAGES-1 loop
+                    for k in 0 to HALF-1 loop
                         v_out         := v_comb - comb_delay(k);
                         comb_delay(k) <= v_comb;
                         v_comb        := v_out;
                     end loop;
-
-                    -- Deshacer la ganancia del filtro y saturar (no truncar:
-                    -- ver la nota en receptorfm_dsp_p.saturate).
-                    out_sample <= saturate(shift_right(v_comb, to_integer(out_shift)),
-                                           OUTPUT_WIDTH);
-                    out_valid  <= '1';
+                    c1_data  <= v_comb;
+                    c1_valid <= '1';
                 else
                     sample_count <= sample_count + 1;
                 end if;
+            end if;
+
+            -- --- Etapa 2: segunda mitad de los peines ---
+            -- Va fuera del `if in_valid` a proposito: es una etapa de cauce,
+            -- la gobierna su propio valid. Cada peine sigue viendo muestras
+            -- consecutivas de la tasa baja y en orden, que es lo unico que
+            -- necesita para dar el mismo resultado.
+            if c1_valid = '1' then
+                v_comb := c1_data;
+                for k in HALF to N_STAGES-1 loop
+                    v_out         := v_comb - comb_delay(k);
+                    comb_delay(k) <= v_comb;
+                    v_comb        := v_out;
+                end loop;
+                c2_data  <= v_comb;
+                c2_valid <= '1';
+            end if;
+
+            -- --- Etapa 3: deshacer la ganancia del filtro ---
+            if c2_valid = '1' then
+                c3_data  <= shift_right(c2_data, to_integer(out_shift));
+                c3_valid <= '1';
+            end if;
+
+            -- --- Etapa 4: saturar ---
+            -- Saturar, NO truncar: ver la nota en receptorfm_dsp_p.saturate.
+            if c3_valid = '1' then
+                out_sample <= saturate(c3_data, OUTPUT_WIDTH);
+                out_valid  <= '1';
             end if;
         end if;
     end process;

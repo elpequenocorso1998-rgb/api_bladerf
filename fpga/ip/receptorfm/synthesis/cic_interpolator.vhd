@@ -92,18 +92,31 @@ architecture arch of cic_interpolator is
 
     signal stuff_count : unsigned(15 downto 0) := (others => '0');
     signal interp_act  : unsigned(15 downto 0) := to_unsigned(1, 16);
+
+    --! `interp_act - 1` ya calculado. El analizador de tiempos encontro el
+    --! camino critico aqui: el restador de 16 bits estaba DELANTE de la
+    --! comparacion que gobierna la cadena de peines, y la cadena entera
+    --! colgaba de el. Precalcularlo lo saca del camino sin cambiar nada de
+    --! la semantica: se escribe en los mismos ciclos que interp_act.
+    signal interp_last : unsigned(15 downto 0) := (others => '0');
     signal busy        : std_logic := '0';
 
     --! Valor que entra a los integradores en este ciclo: la salida del peine
     --! en el primer ciclo del grupo, cero en el resto (relleno).
     signal stuff_value : signed(ACC_W-1 downto 0) := (others => '0');
 
+    --! Salida ya desplazada, antes de saturar. El camino
+    --! integrador -> desplazamiento variable -> saturacion no cabia en un
+    --! ciclo de 8 ns. Solo cambia el retardo, no la secuencia ni el caudal.
+    signal shifted_out : signed(ACC_W-1 downto 0) := (others => '0');
+    signal shifted_v   : std_logic := '0';
+
 begin
 
     -- En reposo, y además en el último ciclo de salida del grupo actual:
     -- ahí se aprovecha para peinar la entrada siguiente (solape).
     in_ready <= '1' when (busy = '0')
-                             or (busy = '1' and stuff_count >= interp_act - 1)
+                             or (busy = '1' and stuff_count >= interp_last)
                     else '0';
 
     process(clock, reset)
@@ -117,13 +130,23 @@ begin
             integrator  <= (others => (others => '0'));
             stuff_count <= (others => '0');
             interp_act  <= to_unsigned(1, 16);
+            interp_last <= (others => '0');
             busy        <= '0';
             stuff_value <= (others => '0');
+            shifted_out <= (others => '0');
+            shifted_v   <= '0';
             out_sample  <= (others => '0');
             out_valid   <= '0';
 
         elsif rising_edge(clock) then
+            shifted_v <= '0';
             out_valid <= '0';
+
+            -- Etapa de salida: saturar lo que se desplazo el ciclo anterior.
+            if shifted_v = '1' then
+                out_sample <= saturate(shifted_out, OUTPUT_WIDTH);
+                out_valid  <= '1';
+            end if;
 
             if busy = '0' then
                 if in_valid = '1' then
@@ -140,7 +163,8 @@ begin
                     busy        <= '1';
 
                     if interpolation >= 1 and interpolation <= to_unsigned(R_MAX, 16) then
-                        interp_act <= interpolation;
+                        interp_act  <= interpolation;
+                        interp_last <= interpolation - 1;
                     end if;
                 end if;
 
@@ -159,12 +183,11 @@ begin
                     integrator(k) <= v_int;
                 end loop;
 
-                out_sample <= saturate(shift_right(integrator(N_STAGES-1),
-                                                   to_integer(out_shift)),
-                                       OUTPUT_WIDTH);
-                out_valid  <= '1';
+                shifted_out <= shift_right(integrator(N_STAGES-1),
+                                           to_integer(out_shift));
+                shifted_v   <= '1';
 
-                if stuff_count >= interp_act - 1 then
+                if stuff_count >= interp_last then
                     -- Último ciclo de salida del grupo: se reinicia el
                     -- contador y, si hay entrada nueva, se peina YA (solape).
                     -- El nuevo stuff_value entra al primer integrador el
@@ -184,7 +207,8 @@ begin
 
                         if interpolation >= 1 and interpolation <=
                                                to_unsigned(R_MAX, 16) then
-                            interp_act <= interpolation;
+                            interp_act  <= interpolation;
+                            interp_last <= interpolation - 1;
                         end if;
                     else
                         busy <= '0';
