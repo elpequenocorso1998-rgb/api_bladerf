@@ -29,8 +29,19 @@ describe("TxPanel sin datos", () => {
 describe("AudioPlayer sin datos", () => {
   it("status=null: renderiza el botón play sin arrancar nada", () => {
     // El AudioContext solo se crea al pulsar (gesto de autoplay), así que con
-    // solo renderizar no debe haber side effects de audio en jsdom.
-    render(<AudioPlayer status={null} />);
+    // solo renderizar no debe haber side effects de audio en jsdom. El
+    // pipeline ahora vive en el Dashboard (ver page.tsx); aquí se inyecta
+    // el estado del hook como prop, tal y como lo hace la página real.
+    const audio = {
+      play: vi.fn(),
+      pause: vi.fn(),
+      playing: false,
+      volume: 0.8,
+      setVolume: vi.fn(),
+      squelchOpen: false,
+      levelDb: -120,
+    };
+    render(<AudioPlayer status={null} audio={audio} />);
     expect(
       screen.getByRole("heading", { name: "Audio RX" }),
     ).toBeInTheDocument();

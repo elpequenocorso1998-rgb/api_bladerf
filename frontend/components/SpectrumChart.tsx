@@ -27,23 +27,43 @@ const WATERFALL_ROWS = 160;
 const SPEC_HEIGHT = 240;
 const FALL_HEIGHT = 190;
 
-/** dBFS -> color. Escala tipo "inferno": negro -> azul -> magenta -> ámbar. */
+/**
+ * dBFS -> color. La escala de la cascada es "inferno" (la que usan los
+ * osciloscopios modernos): negro -> púrpura -> magenta -> naranja -> amarillo
+ * cremoso. Es perceptualmente uniforme: una diferencia de 6 dB se percibe
+ * como un salto de color constante en toda la escala, a diferencia de una
+ * rampa verde lineal que "se quema" en los picos.
+ *
+ * Está tabulada con muestras del colormap de Matplotlib e interpolada
+ * linealmente entre muestras, en vez de con fórmulas por tramo: el resultado
+ * es indistinguible del inferno real y no hay costuras entre tramos.
+ */
+const INFERNO: Array<[number, number, number]> = [
+  [0, 0, 4],
+  [22, 11, 57],
+  [66, 10, 104],
+  [106, 23, 110],
+  [147, 38, 103],
+  [188, 55, 84],
+  [221, 81, 58],
+  [243, 120, 25],
+  [252, 165, 10],
+  [246, 215, 70],
+  [252, 255, 164],
+];
+
 function colorFor(db: number, min: number, max: number): [number, number, number] {
   const t = Math.max(0, Math.min(1, (db - min) / (max - min)));
-  if (t < 0.25) {
-    const u = t / 0.25;
-    return [Math.round(10 + 20 * u), Math.round(12 + 30 * u), Math.round(30 + 80 * u)];
-  }
-  if (t < 0.5) {
-    const u = (t - 0.25) / 0.25;
-    return [Math.round(30 + 90 * u), Math.round(42 - 10 * u), Math.round(110 + 40 * u)];
-  }
-  if (t < 0.75) {
-    const u = (t - 0.5) / 0.25;
-    return [Math.round(120 + 120 * u), Math.round(32 + 40 * u), Math.round(150 - 90 * u)];
-  }
-  const u = (t - 0.75) / 0.25;
-  return [Math.round(240 + 15 * u), Math.round(72 + 160 * u), Math.round(60 + 130 * u)];
+  const x = t * (INFERNO.length - 1);
+  const i = Math.min(INFERNO.length - 2, Math.floor(x));
+  const u = x - i;
+  const a = INFERNO[i];
+  const b = INFERNO[i + 1];
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * u),
+    Math.round(a[1] + (b[1] - a[1]) * u),
+    Math.round(a[2] + (b[2] - a[2]) * u),
+  ];
 }
 
 /** Frecuencia (MHz) correspondiente a una posición horizontal 0..1. */
@@ -174,16 +194,22 @@ export function SpectrumChart({
       const ctx = canvas.getContext("2d")!;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      ctx.fillStyle = "#080b11";
+      // Fondo con leve gradiente vertical: la parte superior, donde viven
+      // los picos, queda un pelo más clara para que la traza destaque menos
+      // y el ojo no salte tanto.
+      const bg = ctx.createLinearGradient(0, 0, 0, h);
+      bg.addColorStop(0, "#0a101c");
+      bg.addColorStop(1, "#060910");
+      ctx.fillStyle = bg;
       ctx.fillRect(0, 0, w, h);
 
       const yOf = (db: number) =>
         h - ((db - min) / (max - min)) * h;
 
       // Rejilla horizontal cada 10 dB.
-      ctx.strokeStyle = "#161d29";
-      ctx.fillStyle = "#4a5666";
-      ctx.font = "10px ui-monospace, monospace";
+      ctx.strokeStyle = "rgba(120, 145, 185, 0.09)";
+      ctx.fillStyle = "#54637d";
+      ctx.font = "10px " + "'JetBrains Mono', ui-monospace, monospace";
       ctx.lineWidth = 1;
       for (let db = Math.ceil(min / 10) * 10; db <= max; db += 10) {
         const y = yOf(db);
@@ -197,6 +223,7 @@ export function SpectrumChart({
       // Rejilla vertical con etiquetas de frecuencia.
       for (let i = 0; i <= 8; i++) {
         const x = 34 + (i / 8) * (w - 34);
+        ctx.strokeStyle = "rgba(120, 145, 185, 0.07)";
         ctx.beginPath();
         ctx.moveTo(x, 0);
         ctx.lineTo(x, h - 14);
@@ -204,6 +231,7 @@ export function SpectrumChart({
         if (i > 0 && i < 8) {
           const f = spectrum.center_mhz + (i / 8 - 0.5) * spanMhz;
           const label = f.toFixed(spanMhz < 2 ? 3 : 2);
+          ctx.fillStyle = "#54637d";
           ctx.fillText(label, x - ctx.measureText(label).width / 2, h - 3);
         }
       }
@@ -239,8 +267,8 @@ export function SpectrumChart({
 
       // Traza rellena.
       const grad = ctx.createLinearGradient(0, 0, 0, h);
-      grad.addColorStop(0, "rgba(53,240,160,0.42)");
-      grad.addColorStop(1, "rgba(53,240,160,0.015)");
+      grad.addColorStop(0, "rgba(52,245,164,0.34)");
+      grad.addColorStop(1, "rgba(52,245,164,0.01)");
 
       ctx.beginPath();
       ctx.moveTo(34, h);
@@ -252,18 +280,27 @@ export function SpectrumChart({
       ctx.fillStyle = grad;
       ctx.fill();
 
+      // La línea vive con un halo de fósforo: dos pasadas, una ancha y tenue
+      // (el halo) y una fina y nítida encima (el trazo).
       ctx.beginPath();
       for (let i = 0; i < n; i++) {
         const y = Math.max(0, Math.min(h, yOf(data[i])));
         i === 0 ? ctx.moveTo(xOf(i), y) : ctx.lineTo(xOf(i), y);
       }
-      ctx.strokeStyle = "#35f0a0";
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = "rgba(52,245,164,0.28)";
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.strokeStyle = "#3df7a6";
+      ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      // Marcador del pico.
+      // Marcador del pico: halo + núcleo, para que se lea como un objetivo.
       const px = xOf(peakIdx);
       const py = yOf(data[peakIdx]);
+      ctx.fillStyle = "rgba(255,180,84,0.18)";
+      ctx.beginPath();
+      ctx.arc(px, py, 8, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle = "#ffb454";
       ctx.beginPath();
       ctx.arc(px, py, 3, 0, Math.PI * 2);
@@ -274,15 +311,23 @@ export function SpectrumChart({
       ctx.fillStyle = "rgba(255,180,84,0.95)";
       ctx.fillText(peakLabel, Math.min(px + 7, w - tw - 3), Math.max(11, py - 6));
 
-      // Centro sintonizado.
+      // Centro sintonizado: línea discontinua + triángulo que apunta al
+      // canal, para que el "dónde estoy" se lea sin pensar.
       const cx = 34 + (w - 34) / 2;
-      ctx.strokeStyle = "rgba(88,166,255,0.55)";
+      ctx.strokeStyle = "rgba(88,166,255,0.5)";
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
       ctx.moveTo(cx, 0);
       ctx.lineTo(cx, h - 14);
       ctx.stroke();
       ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(88,166,255,0.85)";
+      ctx.beginPath();
+      ctx.moveTo(cx - 5, 0);
+      ctx.lineTo(cx + 5, 0);
+      ctx.lineTo(cx, 7);
+      ctx.closePath();
+      ctx.fill();
 
       // Cursor.
       if (hoverRef.current !== null) {
@@ -313,12 +358,16 @@ export function SpectrumChart({
       const img = ctx.createImageData(n, rows.length);
       for (let r = 0; r < rows.length; r++) {
         const row = rows[rows.length - 1 - r];
+        // El tiempo se funde con la oscuridad: la fila más antigua se apaga
+        // un poco, de modo que la cascada "fluye" hacia abajo y el ojo va
+        // solo hacia arriba, hacia lo recién llegado.
+        const fade = 1 - 0.5 * (r / (rows.length - 1 || 1));
         for (let i = 0; i < n; i++) {
           const [cr, cg, cb] = colorFor(row[i], min, max);
           const o = (r * n + i) * 4;
-          img.data[o] = cr;
-          img.data[o + 1] = cg;
-          img.data[o + 2] = cb;
+          img.data[o] = Math.round(cr * fade);
+          img.data[o + 1] = Math.round(cg * fade);
+          img.data[o + 2] = Math.round(cb * fade);
           img.data[o + 3] = 255;
         }
       }
@@ -329,7 +378,7 @@ export function SpectrumChart({
       tmp.height = rows.length;
       tmp.getContext("2d")!.putImageData(img, 0, 0);
 
-      ctx.fillStyle = "#080b11";
+      ctx.fillStyle = "#060910";
       ctx.fillRect(0, 0, fall.width, fall.height);
       ctx.imageSmoothingEnabled = false;
       // Se reserva el mismo margen izquierdo que el espectro para que las

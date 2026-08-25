@@ -53,12 +53,15 @@ class RadioEngine:
                  sample_rate: int = 1_000_000, audio_rate: int = 50_000,
                  buffer_size: int = 16384,
                  freq_limits_mhz: tuple[float, float] = (47.0, 6000.0),
-                 gain_limits_db: tuple[int, int] = (0, 60)):
+                 gain_limits_db: tuple[int, int] = (0, 60),
+                 dsp_device: str = "auto"):
         self.backend = backend
         self.settings_path = settings_path
         self.sample_rate = sample_rate
         self.audio_rate = audio_rate
         self.buffer_size = buffer_size
+        self.dsp_device = dsp_device
+        self._gpu = None  # GpuRxPipeline si el DSP va a CUDA; None = CPU
         self.freq_min_hz, self.freq_max_hz = freq_limits_mhz[0] * 1e6, freq_limits_mhz[1] * 1e6
         self.gain_min_db, self.gain_max_db = gain_limits_db
 
@@ -111,6 +114,30 @@ class RadioEngine:
         # Grabador del audio demodulado. Se alimenta del mismo flujo que va
         # al navegador, así que grabar no cuesta ninguna captura extra.
         self.recorder = Recorder(settings_path.parent / "recordings", audio_rate)
+        self._build_gpu_pipeline(sample_rate)
+
+    def _build_gpu_pipeline(self, sample_rate: int) -> None:
+        """Construye (o reconstruye) el DSP de GPU según `self.dsp_device`.
+
+        'auto' baja a CPU sin ruidos si no hay CUDA; 'cuda' sin GPU también
+        (con aviso). Un fallo de construcción no debe tumbar el arranque: se
+        queda el camino de CPU, que es el de referencia.
+        """
+        from sdr.gpu_dsp import GpuRxPipeline, resolve_device
+
+        self._gpu = None
+        device = resolve_device(self.dsp_device)
+        if device != "cuda":
+            if self.dsp_device == "cuda":
+                logger.warning("SDR_DSP_DEVICE=cuda pero no hay CUDA disponible: el DSP queda en CPU.")
+            return
+        try:
+            self._gpu = GpuRxPipeline(self.audio_rate, sample_rate,
+                                      self.buffer_size, device="cuda")
+            logger.info("DSP del RX en GPU (CUDA).")
+        except Exception:
+            logger.exception("No se pudo construir el DSP de GPU; el RX usa CPU.")
+            self._gpu = None
 
     # =====================================================
     #  CICLO DE VIDA
@@ -257,6 +284,10 @@ class RadioEngine:
             self.fm_demod = FMDemodulator(self.audio_rate, effective)
             self.am_demod = AMDemodulator(
                 self.audio_rate, decim=max(1, effective // self.audio_rate))
+            # El pipeline GPU también depende de la tasa (diezmados/IFFT),
+            # así que se reconstruye con la tasa efectiva, no la pedida.
+            if self._gpu is not None:
+                self._build_gpu_pipeline(effective)
             with self._snapshot_lock:
                 self._snapshot.clear()
         return effective
@@ -605,15 +636,23 @@ class RadioEngine:
                 with self._snapshot_lock:
                     self._snapshot.append(iq)
 
-                self.current_rssi_db = rssi_dbfs(iq)
-                psd = self.spectrum.update(iq)
+                # Camino caliente: si hay GPU y el modo es FM, el demodulador,
+                # el espectro y el RSSI se hacen en una sola subida a CUDA.
+                # (AM se queda en CPU: su path es trivial y no justifica GPU.)
+                if self._gpu is not None and self._demod_mode == "fm":
+                    audio, psd, rssi = self._gpu.process(iq)
+                    self.spectrum.psd_db = psd  # la REST /api/rx/spectrum la lee
+                    self.current_rssi_db = rssi
+                else:
+                    self.current_rssi_db = rssi_dbfs(iq)
+                    psd = self.spectrum.update(iq)
+                    if self._demod_mode == "am":
+                        audio = self.am_demod.process(iq)
+                    else:
+                        audio = self.fm_demod.process(iq)
+
                 if self.on_spectrum:
                     self.on_spectrum(psd, self.current_rssi_db)
-
-                if self._demod_mode == "am":
-                    audio = self.am_demod.process(iq)
-                else:
-                    audio = self.fm_demod.process(iq)
 
                 if self.recorder.active:
                     # Se graba SIEMPRE la señal demodulada, aunque el squelch

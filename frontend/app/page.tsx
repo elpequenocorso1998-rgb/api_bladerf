@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { api, API_BASE } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
+import { useAudio } from "@/lib/useAudio";
 import { SpectrumChart } from "@/components/SpectrumChart";
 import { ControlPanel } from "@/components/ControlPanel";
 import { AnalyzePanel } from "@/components/AnalyzePanel";
@@ -36,12 +37,44 @@ const TABS = [
 
 type TabId = (typeof TABS)[number]["id"];
 
+/**
+ * Reloj de la cabecera. UTC a propósito: en radiocomunicaciones las
+ * comparaciones de logs, GPS y repetidores se hacen en UTC, y un operador
+ * que ve dos horas distintas (la del reloj y la del log) pierde confianza
+ * en el instrumento.
+ */
+function UtcClock() {
+  // El tiempo se rellena SOLO en cliente: si el servidor metiera su hora en
+  // el HTML, al hidratar el cliente (un segundo después) vería otro valor y
+  // React fallaría con un hydration mismatch (error #418).
+  const [now, setNow] = useState<string | null>(null);
+
+  useEffect(() => {
+    const tick = () => setNow(new Date().toISOString().slice(11, 19));
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  return (
+    <div className="stat">
+      <span className="stat-label">UTC</span>
+      <span className="stat-value">{now ?? "--:--:--"}</span>
+    </div>
+  );
+}
+
 export default function Dashboard() {
   const [tab, setTab] = useState<TabId>("rx");
 
   // El espectro se refresca rápido; el estado no necesita tanto ritmo.
   const { data: spectrum } = usePolling(() => api.spectrum(), 250);
   const { data: status, error, refresh } = usePolling(() => api.status(), 700);
+
+  // El audio vive aquí (y no en <AudioPlayer>): el Dashboard nunca se
+  // desmonta, así que seguir oyendo la RX mientras se cambia a otra pestaña
+  // (p. ej. a Emisión) no corta el socket ni el AudioContext.
+  const audio = useAudio();
 
   const online = !error && status !== null;
 
@@ -110,6 +143,7 @@ export default function Dashboard() {
                 : "sin conexión"}
             </span>
           </div>
+          <UtcClock />
         </div>
       </header>
 
@@ -155,7 +189,7 @@ export default function Dashboard() {
         {tab === "rx" && (
           <>
             <ControlPanel status={status} onChanged={refresh} />
-            <AudioPlayer status={status} />
+            <AudioPlayer status={status} audio={audio} />
             <StationList onTuned={refresh} />
           </>
         )}

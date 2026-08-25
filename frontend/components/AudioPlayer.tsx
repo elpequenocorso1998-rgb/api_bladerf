@@ -1,6 +1,6 @@
 "use client";
 
-import { useAudio } from "@/lib/useAudio";
+import type { AudioState } from "@/lib/useAudio";
 import type { Status } from "@/lib/api";
 import { IconMic } from "@/components/icons";
 
@@ -9,12 +9,24 @@ import { IconMic } from "@/components/icons";
  * AudioContext (política de autoplay del navegador), por eso el hook no crea
  * el contexto hasta que se pulsa.
  *
+ * El pipeline (socket + AudioContext) vive en `useAudio()` montado en el
+ * Dashboard, NO aquí: si viviera en este componente, cambiar de pestaña
+ * (Rx -> Emisión, por ejemplo) lo desmontaría y cortarían el audio justo
+ * cuando se quiere escuchar mientras se opera otra cosa. Por eso el estado
+ * llega por prop (`audio`) y este componente solo lo muestra.
+ *
  * `status` es opcional (puede llegar null antes de la primera lectura): el
  * componente debe renderizar igual, mostrando solo lo que no depende de él.
  */
-export function AudioPlayer({ status }: { status: Status | null }) {
+export function AudioPlayer({
+  status,
+  audio,
+}: {
+  status: Status | null;
+  audio: AudioState;
+}) {
   const { play, pause, playing, volume, setVolume, squelchOpen, levelDb } =
-    useAudio();
+    audio;
 
   const toggle = () => (playing ? pause() : play());
 

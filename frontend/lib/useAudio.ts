@@ -205,6 +205,9 @@ export class LevelWindow {
   }
 }
 
+/** Estado completo del pipeline, para pasarlo de prop a los componentes. */
+export type AudioState = ReturnType<typeof useAudio>;
+
 export function useAudio() {
   const [playing, setPlaying] = useState(false);
   const [volume, setVolumeState] = useState(0.8);

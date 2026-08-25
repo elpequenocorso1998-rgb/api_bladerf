@@ -18,6 +18,7 @@ del aire con un error de separación entre subportadoras del **0,0 %**.
 - [Análisis de señal: cómo funciona](#análisis-de-señal-cómo-funciona)
 - [Emisión (TX)](#emisión-tx)
 - [Tests](#tests)
+- [Procesado en la FPGA](#procesado-en-la-fpga)
 - [Estructura del repo](#estructura-del-repo)
 - [Fallos encontrados y corregidos](#fallos-encontrados-y-corregidos)
 
@@ -510,12 +511,226 @@ pytest -m "not hardware"    # solo los que no necesitan la BladeRF
 pytest -m hardware -v       # solo contra la placa real
 ```
 
-Estado actual: **44 tests, todos en verde** con la placa conectada.
+Estado actual: **85 tests, todos en verde** con la placa conectada
+(verificado el 2026-08-25, sin saltos).
 
 Los tests de `tests/test_hardware.py` corren contra el dispositivo real y cada
 uno vigila un fallo concreto que apareció en este proyecto: canal RX correcto,
 efecto real de la ganancia, latencia del latch de ganancia, enums del binding, y
 la detección de un múltiplex DVB-T del aire.
+
+---
+
+## Procesado en la FPGA
+
+La bladeRF 2.0 micro xA9 lleva una **Cyclone V `5CEBA9F23C8`** (301 kLE) que en
+el diseño oficial de Nuand es un tubo recto: las muestras del AD9361 entran,
+cruzan un FIFO y salen por USB sin filtrar, diezmar ni corregir. Todo el DSP
+ocurre en el PC.
+
+Este directorio (`fpga/`) mete procesado **dentro** del FPGA: diezmado,
+traslación en frecuencia y medida de potencia en fabric, configurables en
+caliente desde Python.
+
+> ⚠️ Es un **Cyclone V de Intel/Altera**, no un Artix-7 de Xilinx. El
+> toolchain es **Quartus**, no Vivado, y los bitstreams son `.rbf`, no `.bit`.
+> Si buscas el part como `5CEA9` no lo encuentras: le falta la letra de
+> subfamilia.
+
+### Para qué sirve
+
+| Bloque | Qué gana |
+|---|---|
+| `cic_decimator` | El USB deja de ser el cuello de botella: se diezma antes de salir de la placa |
+| `nco_mixer` | Saltar de canal **sin retunear el AD9361**, que es lo que hace lento el barrido |
+| `power_meter` | Barrido GSM (124 canales) de 3–4 minutos a segundos: la potencia se mide en fabric |
+| `cic_interpolator` | Lo mismo para TX: se sube de tasa dentro de la placa |
+
+### La vía de control: Wishbone, sin tocar el firmware Nios
+
+Lo que hace esto viable sin recompilar la libbladeRF ni el firmware del Nios es
+que **el camino ya existe entero** y estaba sin usar:
+
+```
+Python (sdr/fpga_ctrl.py)
+  → bladerf_wishbone_master_write(dev, offset, val)   [libbladeRF 2.5.0 ya la exporta]
+  → paquete 32x32, target NIOS_PKT_32x32_TARGET_WB_MSTR
+  → Nios: IOWR_32DIRECT(WISHBONE_MASTER_0_BASE, offset, val)
+  → bus Wishbone (base 0x10000000)
+  → receptorfm_ctrl  ← nuestro esclavo
+```
+
+Dos hechos verificados que sostienen el diseño:
+
+1. En la revisión `hosted`, el bus `wbm` **no está conectado a nada**. La
+   síntesis del diseño base lo confirma sin ambigüedad — el FIFO del
+   `wishbone_master` se elimina por falta de consumidor:
+   ```
+   Warning (14320): Synthesized away node
+     "nios_system:U_nios_system|wishbone_master:wishbone_master_0|dcfifo:U_av2wb|..."
+   ```
+   El bus es nuestro.
+
+2. El `system.h` que genera Qsys **sí** define la macro que habilita el camino:
+   ```
+   $ grep WISHBONE_MASTER_0_BASE work/bladerf-micro-A9-hosted/bladeRF_nios_bsp/system.h
+   #define WISHBONE_MASTER_0_BASE 0x10000000
+   ```
+   Esto importa: en `devices.c` de Nuand las funciones de Wishbone están dentro
+   de un `#ifdef WISHBONE_MASTER_0_BASE`. Si la macro no estuviera, el firmware
+   haría **lecturas y escrituras a la nada devolviendo 0 en silencio**.
+
+El binding Python de Nuand (1.4.0) no expone esas funciones como método, pero
+sí el objeto CFFI del `.so`, y `BladeRF.dev` es un puntero C utilizable:
+
+```python
+from bladerf._bladerf import libbladeRF, ffi
+libbladeRF.bladerf_wishbone_master_write(b.dev, 0x00, 4)   # rx_decimation = 4
+```
+
+### Mapa de registros
+
+Offsets respecto a `0x10000000`, palabras de 32 bits.
+
+| Offset | Nombre | R/W | Contenido |
+|---|---|---|---|
+| `0x00` | `rx_decimation` | W | `[15:0]` 1..64 (1 = bypass) |
+| `0x04` | `rx_shift` | W | `[7:0]` `ceil(N·log2(R·M))` |
+| `0x08` | `rx_dphase` | W | `[15:0]` firmado, NCO (**8192** pasos/vuelta) |
+| `0x0C` | `pm_window` | W | `[23:0]` muestras por ventana |
+| `0x10` | `pm_clip_threshold` | W | `[15:0]` |
+| `0x14` | `tx_interpolation` | W | `[15:0]` 1..64 |
+| `0x18` | `tx_shift` | W | `[7:0]` |
+| `0x1C` | `tx_dphase` | W | `[15:0]` firmado |
+| `0x20` | `pm_power_lo` | R | `[31:0]` |
+| `0x24` | `pm_power_hi` | R | `[23:0]` |
+| `0x28` | `pm_peak` | R | `[15:0]` |
+| `0x2C` | `pm_clips` | R | `[23:0]` |
+| `0x30` | `status` | R | `[0]` resultado nuevo, `[24:8]` versión |
+| `0x34` | `version` | R | `0x000100` |
+| resto | — | R | `0xDEADBEEF` (para distinguirlo de un 0 real) |
+
+### Modelos dorados: la matemática antes que la síntesis
+
+Sintetizar cuesta horas; un modelo en Python cuesta segundos. Cada bloque VHDL
+tiene un **modelo dorado bit-exacto** (misma aritmética modular, mismo shift,
+misma saturación) que se ejecuta sin Quartus:
+
+```bash
+python fpga/sim/check_cic.py          # rechazo de alias del diezmador
+python fpga/sim/check_nco_mixer.py    # CORDIC modelado etapa a etapa
+python fpga/sim/check_power_meter.py  # ventana, pico, clips, safe_abs
+python fpga/sim/check_cic_interp.py   # ritmo, transparencia, bug R+1
+```
+
+No son decorativos: **encontraron dos fallos** que la síntesis no habría
+señalado, porque ambos compilan perfectamente y producen un diseño que
+*funciona mal en silencio*.
+
+#### Fallo 1 — el mezclador perdía 24 dB
+
+El `nco.vhd` de Nuand acumula fase **módulo 8192**, no 65536 (el comentario del
+código dice 65536 y está mal). Su CORDIC es de 12 etapas **sin normalizar la
+ganancia**, entra con `x=1234, y=0` y gana `1/Πcos(atan(2⁻ⁱ)) ≈ 1,647`. El
+resultado: la amplitud real del NCO es **2038** sobre 32767, un **6,2 %** del
+fondo de escala, no el 100 % que uno supondría.
+
+Con el `shift_right(prod, 15)` que parecía obvio, la ganancia del mezclador
+queda en **0,062 (−24 dB)**: la señal sale casi muerta. El shift correcto es
+**11**, que da **0,99219 (−0,068 dB)**.
+
+#### Fallo 2 — el interpolador iba a `R+1`, no a `R`
+
+Con `interpolation=R`, la primera versión tardaba **R+1 ciclos** por grupo (uno
+para el peine, R para la salida). La salida salía a `fs/(R+1)`. Lo grave es el
+caso `R=1`: **no era bypass**, gastaba 2 ciclos por muestra — justo el modo que
+debe ser idéntico al firmware de Nuand.
+
+Corregido con solape (en el último ciclo de salida del grupo `in_ready` sube y,
+si hay entrada, se peina en ese mismo ciclo). Verificado: **R ciclos exactos**,
+transparencia bit a bit con `R=1`, y **las mismas salidas** que la versión
+original para la misma entrada — la corrección es solo de timing.
+
+> Y una tercera, sobre la ganancia del interpolador: vista desde la tasa baja es
+> `R^(N-1)`, **no** `R^N`. El relleno de ceros reparte las líneas espectrales.
+> Para R=4, N=4 la ganancia es 64, no 256.
+
+### Bypass: el camino de vuelta
+
+Con `decimation=1`, `interpolation=1`, `dphase=0` y `shift=0` la cadena se
+comporta **exactamente** como la de Nuand: el CIC con R=1 es transparencia
+exacta (integradores y peines se cancelan) y el NCO con `dphase=0` multiplica
+por (1,0). Eso da un A/B directo contra lo conocido y una salida de emergencia.
+
+### Cómo se construye
+
+```bash
+source vendor/quartus_env.sh                       # Quartus 20.1.1 + Nios II
+cd vendor/bladeRF/hdl/quartus
+
+./build_bladerf.sh -b bladeRF-micro -r hosted -s A9 -l gen    # minutos: valida toolchain
+./build_bladerf.sh -b bladeRF-micro -r hosted -s A9           # horas: bitstream
+```
+
+> **`-D` no significa «build completo».** Significa «el nombre del directorio de
+> salida no llevará la fecha». El build completo es `-l full`, que ya es el
+> valor por defecto. Confundirlos hace creer que un build de 8 segundos ha
+> terminado bien.
+
+**Quartus 20.1.1, no 25.1.** Altera retiró el Nios II Gen2 después de la 23.1 y
+el diseño de Nuand lo necesita. Las dos versiones conviven sin problema;
+`vendor/quartus_env.sh` selecciona cuál se usa, y necesita **tres** rutas
+distintas del Nios II en el `PATH` (`nios2eds/bin`, `nios2eds/sdk2/bin` y el
+compilador en `bin/gnu/H-x86_64-pc-linux-gnu/bin`).
+
+### Verificación, de lo barato a lo caro
+
+| Paso | Coste | Qué caza |
+|---|---|---|
+| `vcom -2008` | segundos | tipos y sintaxis (Questa viene con Quartus, sin licencia) |
+| Modelo dorado | segundos | la matemática |
+| `-l gen` | minutos | toolchain y elaboración |
+| Build completo | horas | recursos y timing |
+| `bladeRF-cli -l` a RAM | minutos | el hardware de verdad |
+
+`vsim` **pide licencia**; `vcom` no. Y `ghdl` no está instalado.
+
+### Reglas que no se saltan
+
+**1. Nunca flashear sin probar en RAM.**
+
+```bash
+bladeRF-cli -l bitstream.rbf   # SOLO RAM: se va al desenchufar
+bladeRF-cli -L bitstream.rbf   # FLASH: solo cuando esté verificado
+```
+
+El FPGA es volátil — lo carga el FX3 desde flash en cada arranque, así que un
+bitstream malo **no puede inutilizar la placa** y no hace falta JTAG. Lo que sí
+puede matarla es el firmware **FX3**, que aquí no se toca.
+
+**2. Medir el CAUDAL, siempre.** Este proyecto ya se estrelló exactamente aquí:
+se flasheó el FPGA v0.16.0 oficial sobre una libbladeRF 2.5.0 incompatible y la
+placa entregó **el 25 % de las muestras sin dar ni un error**. Ni timeouts, ni
+logs. Los 8 tests de hardware seguían en verde porque **ninguno medía el
+caudal**. El síntoma apareció lejísimos del origen: el audio de FM sonaba
+acelerado.
+
+```bash
+pytest bladerf-control-center/tests/test_hardware.py::test_streaming_keeps_up_with_the_requested_sample_rate -v
+```
+
+> Un FPGA que funciona *casi* bien es más peligroso que uno que no arranca.
+
+**3. No cambiar el protocolo host↔FPGA.** La libbladeRF instalada es la 2.5.0 y
+no se recompila. El bitstream propio mantiene el protocolo del v0.14.0: no se
+toca el número de versión del bitstream, ni el formato de los paquetes 32x32,
+ni el `command_uart`, ni los magics. La vía de control nueva usa **solo** lo que
+ya existe.
+
+**4. No editar `vendor/bladeRF` mientras un build corre.** El build lee las
+fuentes en varias fases (Qsys, síntesis, firmware Nios); editar un `.vhd` a
+medias produce un bitstream híbrido imposible de depurar. Por eso los bloques
+propios viven en `fpga/ip/receptorfm/`, **fuera** del árbol de Nuand.
 
 ---
 
@@ -537,12 +752,18 @@ receptorfm/
 │   │   └── analyzers/          Detección e identificación de estándares
 │   │       ├── ofdm.py         Estimación ciega de parámetros OFDM
 │   │       └── standards.py    DVB-T / DAB+ / LTE / 5G NR / WiFi
-│   ├── tests/                  44 tests, incluidos los de hardware real
+│   ├── tests/                  85 tests, incluidos los de hardware real
 │   └── web/                    Dashboard clásico (servido por Flask)
 ├── frontend/                   Frontend Next.js: paneles, cliente de API, Dockerfile
 ├── docker-compose.yml          Frontend en Docker (puerto 3000); el backend no va
 ├── Makefile                    make run / status / stop (backend en host + Docker)
+├── fpga/                       Procesado dentro del FPGA (Cyclone V, Quartus)
+│   ├── ip/receptorfm/synthesis/  Bloques VHDL propios (CIC, NCO, power meter, ctrl WB)
+│   └── sim/                    Modelos dorados bit-exactos en Python
+├── docs/fpga/                  Tutorial de FPGA y prompt de continuación
+├── docs/prompts/               Prompts de continuación para agentes (opencode)
 ├── docs/research/              Informes técnicos generados con subagentes
+├── vendor/                     Árbol HDL de Nuand y Quartus (NO versionado, ~4 GB)
 ├── legacy/                     Scripts originales de junio (API antigua)
 ├── tools/qwen_subagents.py     Orquestador de subagentes vía LiteLLM
 ├── opencode.example.json       Config de opencode SIN la clave

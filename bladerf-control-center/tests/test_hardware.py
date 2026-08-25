@@ -323,3 +323,57 @@ def test_streaming_keeps_up_with_the_requested_sample_rate():
         f"«FPGA version ... is newer than entries in libbladeRF's compatibility "
         f"table» al abrir el dispositivo."
     )
+
+
+@requires_device
+def test_gpu_pipeline_keeps_up_at_wideband():
+    """El pipeline GPU debe procesar cada bloque más rápido de lo que llega.
+
+    A 9,142857 Msps (banda DVB-T) el DSP de CPU consumía ~60 % de un nucleo;
+    este test vigila que el camino GPU (1) no se convierta en el cuello de
+    botella —el tiempo por bloque debe ser menor que el periodo del bloque— y
+    (2) que el caudal recibido siga siendo el pedido (como el test de arriba,
+    pero con el pipeline GPU corriendo encima, que es la condición real de uso).
+    """
+    import time
+
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("sin GPU/CUDA no hay pipeline GPU que vigilar")
+
+    from sdr.gpu_dsp import GpuRxPipeline
+
+    rate = 9_142_857
+    block = 16384
+    backend = open_backend(sample_rate=rate, buffer_size=block)
+    gpu = GpuRxPipeline(50_000, rate, block, device="cuda")
+    try:
+        backend.set_rx_frequency(int(514.0e6))
+        backend.enable_rx(True)
+        for _ in range(20):                       # descarta el arranque
+            backend.sync_rx(block)
+            gpu.process(backend.sync_rx(block))
+
+        blocks = 300
+        started = time.perf_counter()
+        proc_total = 0.0
+        for _ in range(blocks):
+            iq = backend.sync_rx(block)
+            t0 = time.perf_counter()
+            gpu.process(iq)
+            proc_total += time.perf_counter() - t0
+        elapsed = time.perf_counter() - started
+    finally:
+        backend.enable_rx(False)
+        backend.close()
+
+    achieved = blocks * block / elapsed
+    period = block / rate
+    mean_proc = proc_total / blocks
+    assert achieved / rate > 0.9, (
+        f"con el pipeline GPU activo solo se reciben {achieved/1e6:.3f} Msps "
+        f"de {rate/1e6:.6g} pedidos ({achieved/rate:.0%}).")
+    assert mean_proc < period, (
+        f"el pipeline GPU tarda {mean_proc*1e3:.2f} ms por bloque, más que el "
+        f"periodo de {period*1e3:.2f} ms: el DSP se ha vuelto cuello de botella."
+    )

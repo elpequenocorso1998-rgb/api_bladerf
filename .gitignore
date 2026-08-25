@@ -37,3 +37,13 @@ frontend/tsconfig.tsbuildinfo
 # --- Grabaciones de audio (pesan y son datos, no código) ---
 bladerf-control-center/data/recordings/
 prueba_fm.wav
+
+# Árbol HDL de Nuand (tercero, ~500 MB). Se clona con make fpga-src
+vendor/
+
+# --- FPGA ---
+# Librería de trabajo de Questa (vcom) y logs de build de Quartus: artefactos.
+fpga/sim/work/
+fpga/logs/
+# Descargas del instalador de Quartus (GB) y árbol de build
+vendor/quartus_dl/

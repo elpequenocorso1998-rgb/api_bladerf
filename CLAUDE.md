@@ -105,7 +105,12 @@ El trim VCTCXO sigue en su valor de fábrica `0x1dab`, sin tocar.
 
 ## Identidad de la placa (verificado)
 
-- **BladeRF 2.0 micro xA9** (301 kLE Artix-7).
+- **BladeRF 2.0 micro xA9** (301 kLE **Cyclone V 5CEA9**, Intel/Altera).
+  ⚠️ Versiones anteriores de este documento decían «Artix-7»: es **falso**.
+  Artix-7 es de Xilinx. Se comprueba sin dudas por el bitstream: los
+  ficheros son `.rbf` (Raw Binary File, formato de Altera); Xilinx usa
+  `.bit`/`.bin`. La propia libbladeRF busca `hostedxA9.rbf`.
+  Importa porque determina el toolchain: **Quartus**, no Vivado.
 - Serial: `4082a5d0f4044f028598bbef4f219023` (USB `2cf0:5250`).
 - `get_fpga_size()` = **301** = `BLADERF_FPGA_A9`. ⚠️ La variedad **no** se puede
   deducir del tamaño de flash (16 MB en varias): usar siempre `get_fpga_size()`.
@@ -189,11 +194,42 @@ entorno (`libtorchaudio.abi3.so` no carga) y se desinstaló a propósito.
 
 - **Firmware**: se flasheó v0.16.0 y **se revirtió a v0.14.0**: v0.16.0 con
   esta libbladeRF solo entrega el 25 % de las muestras. Ver arriba.
-- **Firmware propio (a medida)**: NO es viable en este entorno. No hay
-  Quartus Prime instalado ni el árbol HDL de Nuand descargado, y compilar un
-  bitstream o firmware FX3 desde cero es un proyecto de semanas con riesgo
-  real de inutilizar la placa sin un programador JTAG de recuperación. Se
-  aplicó el firmware oficial más reciente en su lugar.
+- **Firmware propio (a medida)**: **SÍ es viable**, al contrario de lo que
+  decía la versión anterior de este documento. Se corrigieron tres errores:
+  1. *«Requiere licencia de pago»* — **no**. Quartus Prime **Lite** es
+     gratuito y soporta el 5CEA9 del xA9. Nuand apunta a la **20.1.1**, que
+     es la versión sobre la que están hechos sus ficheros de proyecto.
+  2. *«Riesgo de inutilizar la placa sin un programador JTAG»* — **no**. El
+     FPGA es volátil: lo carga el FX3 desde flash en cada arranque. Un
+     bitstream malo se descarta cargando otro por USB, y `bladeRF-cli -l`
+     carga **solo a RAM** sin tocar la flash. Lo que sí puede dejar la placa
+     muerta es el firmware **FX3**, y aun eso tiene el bootloader de
+     recuperación (`recover <bus> <addr> <fw>`). No hace falta JTAG.
+  3. *«Es un proyecto de semanas»* — exagerado para *recompilar* el diseño
+     de Nuand sin tocarlo. Lo caro es el diseño propio, no el build.
+
+  Coste real: ~20 GB de descarga, ≥14 GB instalado (hay 86 GB libres) y un
+  par de horas de síntesis para un 301 kLE.
+
+  **Pero no es la prioridad.** El FPGA no es el cuello de botella de este
+  proyecto: FM, análisis OFDM y barrido GSM están limitados por el USB, por
+  la latencia de retuning del AD9361 y por la estructura temporal de la
+  propia señal, no por la lógica. Antes de escribir VHDL:
+  - Exponer `bladerf_get_quick_tune` / `bladerf_schedule_retune`, que **ya
+    están en la libbladeRF instalada** pero **no** en los bindings de
+    Python. Es lo que aceleraría de verdad los barridos, sin Quartus.
+  - Actualizar libbladeRF a 2025.10 para poder usar el v0.16.0 oficial.
+  - Mover el DSP a la GPU (hay una RTX 4080 sin usar).
+
+  Lo único que **solo** se puede hacer en el FPGA: barrido espectral en
+  fabric (devolver espectro en vez de IQ, quitando el USB de la ecuación),
+  captura disparada por umbral, y canalización para varias emisoras a la vez.
+
+  ⚠️ Cualquier bitstream propio debe mantener la compatibilidad de interfaz
+  con la libbladeRF instalada o se reproduce el desastre del v0.16.0 (25 %
+  del caudal, en silencio). El test `test_streaming_keeps_up_with_the_
+  requested_sample_rate` es la red de seguridad.
+
 - **Detección de GSM (2G)**: `sdr/analyzers/gsm.py`, por el tono FCCH (148
   bits a cero en GMSK = tono puro a +67 708,33 Hz de la portadora).
   Verificado sobre el aire: ARFCN46 de GSM900 (944.2 MHz), confianza

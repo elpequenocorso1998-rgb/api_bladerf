@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import signal
 
 from flasgger import Swagger
 from flask import Flask, render_template
@@ -63,6 +64,7 @@ def create_app() -> tuple[Flask, SocketIO, RadioEngine]:
         buffer_size=config.buffer_size,
         freq_limits_mhz=(config.freq_min_mhz, config.freq_max_mhz),
         gain_limits_db=(config.gain_min_db, config.gain_max_db),
+        dsp_device=config.dsp_device,
     )
     engine.tx_override_bandplan = config.tx_override_bandplan
     app.config["RADIO_ENGINE"] = engine
@@ -119,5 +121,18 @@ if __name__ == "__main__":
             "Ejecutando en modo SIMULADO (sin hardware real). "
             "Define SDR_BACKEND=bladerf para usar una BladeRF conectada."
         )
+
+    # Un SIGTERM/SIGINT normal (kill, make stop, Ctrl+C) debe salir por
+    # SystemExit para que el atexit de arriba ejecute engine.stop() y
+    # persista la última frecuencia/ganancia. Sin esto, un `kill` mata al
+    # proceso sin atexit y el estado en disco queda el de la última vez que
+    # se guardó, no el real.
+    def _shutdown(signum, _frame):
+        logger.info("Señal %s recibida: apagando con persistencia de estado.", signum)
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+
     socketio.run(app, host=config.host, port=config.port, debug=config.debug,
                  use_reloader=False, allow_unsafe_werkzeug=True)

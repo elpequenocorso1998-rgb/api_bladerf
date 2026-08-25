@@ -67,6 +67,11 @@ class Config:
     # en FM comercial, aviación, móvil o TDT es ilegal y peligroso.
     tx_override_bandplan: bool = _bool_env("SDR_TX_OVERRIDE_BANDPLAN", False)
 
+    # Dónde corre el DSP del camino caliente del RX (demodulación, espectro,
+    # RSSI): "auto" (CUDA si hay, CPU si no), "cuda" o "cpu". A 9,142857
+    # Msps el camino de CPU consumía ~69 % de un nucleo; en GPU casi nada.
+    dsp_device: str = os.getenv("SDR_DSP_DEVICE", "auto")
+
     # Si es True, además de transmitir el audio demodulado al navegador por
     # WebSocket, también se reproduce por los altavoces de la propia máquina
     # que corre el servidor (comportamiento de la versión original). Por
