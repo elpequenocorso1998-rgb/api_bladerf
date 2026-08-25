@@ -329,3 +329,39 @@ revertir: borrar los ficheros de `/usr/local` y `ldconfig`.
   0 la medida la domina el suelo, no la señal. El control de ganancia funciona:
   barrido de -10 a 60 dB monótono con ~50 dB de recorrido. El umbral de 8 dB
   del test es demasiado fino en el extremo bajo del rango.
+
+### Comparativa medida: nuestro bitstream vs el oficial (2026-08-25)
+
+| Recurso | Oficial | Nuestro |
+|---|---:|---:|
+| ALMs | 6 766 (6 %) | 9 187 (8 %) |
+| Registros | 14 573 | 19 626 |
+| DSP | 8 | 13 |
+| Margen de setup | +0,460 ns | **+0,211 ns** |
+
+No empeora nada: mismo caudal (100 %), mismos tests (114/115), mismo audio.
+Lo único que aporta hoy es el **medidor de potencia por lectura Wishbone**
+(con el oficial, una lectura del bus expira: `rc=-6`).
+
+Latencias medidas, que son la base de lo que ganaría cuando las escrituras
+funcionen:
+
+| Operación | Medido |
+|---|---:|
+| Lectura Wishbone de un registro | 151 µs |
+| Lectura completa del medidor (5 registros) | 756 µs |
+| Retuneo del AD9361 (`set_frequency`) | **9 586 µs** |
+
+Cambiar de canal por NCO en vez de retunear: **10,6× más rápido** por canal
+(907 µs vs 9 586 µs). Para los 124 canales de GSM900, 112 ms frente a 1 189 ms
+**solo en coste de sintonía** — el barrido real tarda 3–4 min porque manda
+todo el IQ al PC, y eso es lo que ataca el medidor de potencia.
+
+⚠️ El medidor **no sustituye** a la detección de FCCH (necesita IQ real). Solo
+sirve para descartar rápido los canales vacíos, que son la mayoría.
+
+Mejoras por orden de rendimiento: (1) arreglar el decodificador de escritura,
+(2) agrupar lecturas en un registro de estado (756 µs → ~151 µs), (3) seguir
+segmentando en vez de fiarse de la semilla del fitter, (4) bajar `R_MAX` de 64
+a lo que se use (acumuladores de 40 bits hoy), (5) FCCH en fabric, (6) captura
+disparada por umbral, (7) canalizador (se usan 13 de 342 DSP).

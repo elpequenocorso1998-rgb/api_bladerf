@@ -1,31 +1,65 @@
-# receptorFM — BladeRF Control Center
+<div align="center">
 
-Receptor y analizador de espectro sobre **BladeRF 2.0 micro xA9**, con API REST,
-dashboard web y detección automática de estándares de radio (DVB-T, DAB+, LTE,
-5G NR, WiFi).
+# 📻 receptorFM — BladeRF Control Center
 
-Probado contra la placa real (serial `4082a5d0…`): identifica múltiplex DVB-T
-del aire con un error de separación entre subportadoras del **0,0 %**.
+**Receptor SDR, analizador de espectro y procesado dentro del FPGA
+para una BladeRF 2.0 micro xA9.**
+
+[![hardware](https://img.shields.io/badge/hardware-bladeRF%202.0%20micro%20xA9-0b7285)](https://www.nuand.com/bladerf-2-0-micro/)
+[![FPGA](https://img.shields.io/badge/FPGA-Cyclone%20V%205CEBA9F23C8-1864ab)](https://www.intel.com/content/www/us/en/products/details/fpga/cyclone/v.html)
+[![toolchain](https://img.shields.io/badge/toolchain-Quartus%2020.1.1-364fc7)](https://www.intel.com/content/www/us/en/software-kit/661016/intel-quartus-prime-lite-edition-design-software-version-20-1-1-for-linux.html)
+[![libbladeRF](https://img.shields.io/badge/libbladeRF-2.6.1-5f3dc4)](https://github.com/Nuand/bladeRF)
+[![firmware](https://img.shields.io/badge/firmware%20FX3-2.6.0-862e9c)](https://www.nuand.com/fx3/)
+[![bitstream](https://img.shields.io/badge/bitstream-v0.16.0-a61e4d)](https://www.nuand.com/fpga/)
+
+[![tests](https://img.shields.io/badge/tests-114%2F115%20en%20verde-2b8a3e)](#tests)
+[![caudal](https://img.shields.io/badge/caudal-100%25%20(2%2F2%20Msps)-2b8a3e)](#caudal)
+[![timing](https://img.shields.io/badge/timing-cierra%20(%2B0%2C211%20ns)-2b8a3e)](#comparativa)
+[![backend](https://img.shields.io/badge/backend-Flask%20%2B%20Socket.IO-000000)](#api)
+[![frontend](https://img.shields.io/badge/frontend-Next.js%20(Docker)-000000)](#frontend)
+
+</div>
+
+---
+
+Escucha FM, identifica estándares de radio del aire (DVB-T, DAB+, LTE, 5G NR,
+WiFi, GSM) y mete DSP **dentro del FPGA** en vez de hacerlo todo en el PC.
+
+Todo lo que se afirma aquí está **medido sobre la placa real** (serial
+`4082a5d0…`), no deducido leyendo el código. Cuando algo no funciona, lo dice.
+
+| | |
+|---|---|
+| 🎯 **Identifica DVB-T del aire** | Múltiplex real en el canal 26 (514 MHz) con un error de separación entre subportadoras del **0,0 %** |
+| 🎵 **FM que suena bien** | 62 % de la energía por debajo de 300 Hz, nada por encima de 15 kHz, sin recorte |
+| 📡 **Detecta GSM** | ARFCN46 de GSM900 por el tono FCCH, error del 0,4–1,0 % frente al teórico |
+| 🔬 **DSP en el FPGA** | CIC, NCO y medidor de potencia en fabric, con control por Wishbone |
+| ⚠️ **Y lo que NO funciona** | Está documentado igual de claro: ver [¿es mejor nuestro bitstream?](#comparativa) |
 
 ---
 
 ## Índice
 
-- [Puesta en marcha](#puesta-en-marcha)
-- [Cómo lanzarlo](#cómo-lanzarlo)
-- [Frontend (Next.js)](#frontend-nextjs)
-- [API REST](#api-rest)
-- [Análisis de señal: cómo funciona](#análisis-de-señal-cómo-funciona)
-- [Emisión (TX)](#emisión-tx)
-- [Tests](#tests)
-- [Procesado en la FPGA](#procesado-en-la-fpga)
-- [Estructura del repo](#estructura-del-repo)
-- [Documentación](docs/README.md)
-- [Fallos encontrados y corregidos](#fallos-encontrados-y-corregidos)
+| | |
+|---|---|
+| 🔧 [Puesta en marcha](#puesta-en-marcha) | Dependencias y el puerto USB 3.0 que no es opcional |
+| 🚀 [Cómo lanzarlo](#como-lanzarlo) | `make run`, modo simulado y ejemplo con TDT real |
+| 🖥️ [Frontend](#frontend) | Paneles, configuración y problemas típicos |
+| 🛰️ [API REST](#api) | Todos los endpoints (y Swagger en `/apidocs/`) |
+| 🔎 [Análisis de señal](#analisis) | Cómo se identifica un estándar del aire |
+| 📶 [Emisión (TX)](#tx) | Modos de onda y el plan de bandas que bloquea lo ilegal |
+| ✅ [Tests](#tests) | 115 tests, 8 contra la placa física |
+| 🔬 [Procesado en la FPGA](#fpga) | CIC, NCO y medidor de potencia en fabric |
+| 🤔 [**¿Es mejor nuestro bitstream?**](#comparativa) | La comparativa honesta, con números |
+| 🗂️ [Estructura del repo](#estructura) | Qué hay en cada carpeta |
+| 📚 [Documentación](docs/README.md) | Tutoriales, informes y prompts |
+| 🐛 [Fallos encontrados](#fallos) | 14 bugs reales, cada uno con su síntoma |
 
 ---
 
-## Puesta en marcha
+<a id="puesta-en-marcha"></a>
+
+## 🔧 Puesta en marcha
 
 ### 1. Dependencias
 
@@ -36,7 +70,7 @@ pip install bladerf          # bindings oficiales de Nuand (API 2.x)
 
 Esta máquina usa **libbladeRF 2.6.1** compilada del fuente en `/usr/local`,
 no la 2.5.0 del paquete de Ubuntu — hace falta para el firmware FX3 v2.6.0 y
-el FPGA v0.16.0. Ver [El stack, alineado](#el-stack-alineado-resuelto-el-2026-08-25).
+el FPGA v0.16.0. Ver [El stack, alineado](#stack).
 
 ### 2. Conecta la placa a un puerto **USB 3.0**
 
@@ -53,7 +87,9 @@ Si imprime `DeviceSpeed.High`, cambia de cable **y** de puerto antes de seguir.
 
 ---
 
-## Cómo lanzarlo
+<a id="como-lanzarlo"></a>
+
+## 🚀 Cómo lanzarlo
 
 ### Modo simulado (sin hardware)
 
@@ -128,11 +164,13 @@ Respuesta real obtenida con este comando:
 | `SDR_RX_AGC` | `false` | AGC del AD9361. **Con AGC la ganancia manual no hace nada** |
 | `SDR_API_KEY` | *(vacío)* | Si se define, `/api/*` exige la cabecera `X-API-Key` |
 | `SDR_PORT` | `5000` | Puerto del servidor |
-| `SDR_TX_OVERRIDE_BANDPLAN` | `false` | Permite TX fuera de las bandas libres (ver [Emisión](#emisión-tx)) |
+| `SDR_TX_OVERRIDE_BANDPLAN` | `false` | Permite TX fuera de las bandas libres (ver [Emisión](#tx)) |
 
 ---
 
-## Frontend (Next.js)
+<a id="frontend"></a>
+
+## 🖥️ Frontend (Next.js)
 
 La interfaz actual vive en `frontend/`: una aplicación **Next.js 15 + React
 19** que llama al backend **directamente desde el navegador** — el contenedor
@@ -214,7 +252,9 @@ arrancado en el mismo host.
 
 ---
 
-## API REST
+<a id="api"></a>
+
+## 🛰️ API REST
 
 Todo está documentado en Swagger (`/apidocs/`). Resumen:
 
@@ -261,6 +301,8 @@ Todo está documentado en Swagger (`/apidocs/`). Resumen:
 | `POST` | `/api/tx/deviation` | `{"deviation": 75000}` |
 
 ---
+
+<a id="analisis"></a>
 
 ## Análisis de señal: cómo funciona
 
@@ -363,7 +405,7 @@ correcto»*. Ahora hay un test que mide el caudal
 
 ---
 
-## 2G · GSM
+## 📡 2G · GSM
 
 Pestaña «2G · GSM». Detecta BTS activas por el tono FCCH (Frequency
 Correction Burst): 148 bits a cero en GMSK producen un tono puro a
@@ -476,7 +518,9 @@ romperse.
 
 ---
 
-## Emisión (TX)
+<a id="tx"></a>
+
+## 📶 Emisión (TX)
 
 La BladeRF puede emitir entre 47 MHz y 6 GHz, pero **emitir donde no debes es
 ilegal y peligroso**: FM comercial, banda aérea, móviles y TDT son servicios en
@@ -506,7 +550,9 @@ dañar la etapa de salida.
 
 ---
 
-## Tests
+<a id="tests"></a>
+
+## ✅ Tests
 
 ```bash
 cd bladerf-control-center
@@ -539,7 +585,9 @@ la detección de un múltiplex DVB-T del aire.
 
 ---
 
-## Procesado en la FPGA
+<a id="fpga"></a>
+
+## 🔬 Procesado en la FPGA
 
 La bladeRF 2.0 micro xA9 lleva una **Cyclone V `5CEBA9F23C8`** (301 kLE) que en
 el diseño oficial de Nuand es un tubo recto: las muestras del AD9361 entran,
@@ -680,6 +728,8 @@ comporta **exactamente** como la de Nuand: el CIC con R=1 es transparencia
 exacta (integradores y peines se cancelan) y el NCO con `dphase=0` multiplica
 por (1,0). Eso da un A/B directo contra lo conocido y una salida de emergencia.
 
+
+<a id="stack"></a>
 
 ### El stack, alineado (resuelto el 2026-08-25)
 
@@ -827,7 +877,9 @@ El FPGA es volátil — lo carga el FX3 desde flash en cada arranque, así que u
 bitstream malo **no puede inutilizar la placa** y no hace falta JTAG. Lo que sí
 puede matarla es el firmware **FX3**, que aquí no se toca.
 
-**2. Medir el CAUDAL, siempre.** Este proyecto ya se estrelló exactamente aquí:
+<a id="caudal"></a>
+
+**2. ⚠️ Medir el CAUDAL, siempre.** Este proyecto ya se estrelló exactamente aquí:
 se flasheó el FPGA v0.16.0 oficial sobre una libbladeRF 2.5.0 incompatible y la
 placa entregó **el 25 % de las muestras sin dar ni un error**. Ni timeouts, ni
 logs. Los 8 tests de hardware seguían en verde porque **ninguno medía el
@@ -853,7 +905,151 @@ propios viven en `fpga/ip/receptorfm/`, **fuera** del árbol de Nuand.
 
 ---
 
-## Estructura del repo
+<a id="comparativa"></a>
+
+## 🤔 ¿Es mejor nuestro bitstream que el oficial?
+
+**Hoy, para el uso diario: no.** Cuesta más lógica, deja menos margen de
+tiempo y su única capacidad nueva que funciona es leer el medidor de potencia.
+Lo que se ha construido es **el cimiento**, y está probado; lo que promete
+todavía no se puede usar.
+
+Esto es lo que se ha medido, no lo que se espera.
+
+### Lo que cuesta
+
+Los dos bitstreams salen del mismo árbol y del mismo Quartus 20.1.1. La única
+diferencia es nuestra cadena DSP.
+
+| Recurso | Oficial (Nuand) | Nuestro | Diferencia |
+|---|---:|---:|---:|
+| ALMs | 6 766 (6 %) | 9 187 (8 %) | 🔺 **+2 421 (+36 %)** |
+| Registros | 14 573 | 19 626 | 🔺 +5 053 |
+| Bloques DSP | 8 (2 %) | 13 (4 %) | 🔺 +5 |
+| Bloques RAM | 274 (22 %) | 276 (23 %) | 🔺 +2 |
+| **Margen de setup** | **+0,460 ns** | **+0,211 ns** | 🔻 **menos de la mitad** |
+
+El chip tiene 113 560 ALMs, así que el gasto es irrelevante en absoluto. El
+que sí importa es el **margen de tiempo**: se ha quedado en 0,211 ns y depende
+de la semilla del fitter. Cualquier cosa que se añada al dominio de RX obliga
+a volver a mirarlo.
+
+### Lo que NO empeora
+
+| Prueba | Oficial | Nuestro |
+|---|---|---|
+| Caudal a 2 Msps | 2,000 Msps (100 %) | 2,000 Msps (100 %) ✅ |
+| Suite de tests | 114/115 | 114/115 ✅ |
+| Audio de FM (energía < 300 Hz) | 61 % | 62 % ✅ |
+| Cierre de timing | ✅ | ✅ |
+
+Es decir: **nuestra cadena no rompe nada**. En bypass es transparente, que era
+justo el requisito de diseño.
+
+### Lo único que hace que el oficial no puede
+
+Con el bitstream oficial, el bus Wishbone no está conectado a nada y una
+lectura **expira** (`rc=-6`, *Operation timed out*). Con el nuestro:
+
+| Registro | Oficial | Nuestro |
+|---|---|---|
+| Versión (0x34) | ⏱️ timeout | **`0x00000100`** ✅ |
+| Offset sin mapear | ⏱️ timeout | `0xDEADBEEF` ✅ |
+| Potencia / pico / saturadas | ❌ no existe | **valores variando con la señal real** ✅ |
+| `FpgaControl.available` | `False` | `True` ✅ |
+
+Medido con RX en marcha a 94,9 MHz:
+
+```
+status=0x00000101 nuevo=1  power=0x0000000000bd88  peak=99   clips=0
+status=0x00000101 nuevo=1  power=0x00000000007d32  peak=352  clips=0
+status=0x00000101 nuevo=1  power=0x000000000037a8  peak=214  clips=0
+```
+
+Eso es el medidor de potencia integrando **dentro del FPGA** y cruzando dos
+dominios de reloj hasta el PC. Funciona.
+
+### ❌ Lo que todavía NO funciona
+
+**Las escrituras de control no aterrizan.**
+`bladerf_wishbone_master_write` devuelve `rc=0`, pero **ningún** offset del
+rango `0x00..0xFF` cambia el comportamiento del bloque. Comprobado del único
+modo que vale: escribiendo `pm_window` con valores muy distintos y midiendo si
+la potencia integrada escala. No escala.
+
+Consecuencia: `rx_decimation`, `rx_dphase`, `tx_interpolation` y la ventana del
+medidor **no se pueden configurar**. El bloque se queda en sus valores por
+defecto, que son el bypass. Por eso hoy no hay ninguna ganancia práctica.
+
+El fallo está acotado: las **lecturas sí funcionan**, así que el bus, el
+firmware del Nios y el esclavo están probados. Lo que falla es el
+decodificador de escritura del VHDL, que hace `wb_adr(7 downto 2)` sobre una
+dirección **que ya es de palabra** y por tanto divide entre 4 dos veces. Las
+lecturas aciertan porque comparan el valor completo. Hay que unificar la
+convención y resintetizar (~6 min).
+
+### 📈 Lo que ganará cuando las escrituras funcionen
+
+Esto **no** está conseguido: es una proyección, pero sobre latencias medidas.
+
+| Operación | Medido |
+|---|---:|
+| Lectura Wishbone de un registro | **151 µs** |
+| Lectura completa del medidor (5 registros) | **756 µs** |
+| Retuneo del AD9361 (`set_frequency`) | **9 586 µs** |
+
+Cambiar de canal moviendo el NCO en vez de retunear la radio:
+
+```
+por canal :   ~907 µs  frente a  ~9 586 µs     ->  10,6x más rápido
+124 canales:  ~112 ms  frente a  ~1 189 ms     (solo el coste de sintonía)
+```
+
+El barrido GSM actual tarda **3–4 minutos**, y el retuneo es solo una parte:
+el resto es el tiempo que hay que estar escuchando cada canal y traer sus
+muestras por USB. El medidor de potencia ataca justamente eso, porque decide
+**en fabric** si un canal tiene energía sin mandar un solo IQ al PC.
+
+> Ojo con no venderlo de más: el medidor de potencia **no puede sustituir a la
+> detección de FCCH**, que necesita IQ de verdad para encontrar el tono. Lo
+> que puede hacer es descartar rápido los canales vacíos, que son la mayoría.
+
+### 🛠️ Qué se podría mejorar
+
+Por orden de lo que más rinde:
+
+1. **Arreglar el decodificador de escritura.** Bloquea todo lo demás. Es el
+   único punto donde el trabajo hecho pasa de cimiento a herramienta.
+2. **Agrupar las lecturas.** 151 µs por registro es casi todo ida y vuelta por
+   USB, no el FPGA. Un registro de estado que devuelva potencia, pico y
+   saturadas empaquetados convertiría los 756 µs en ~151 µs: **5 veces menos**.
+3. **Seguir segmentando en vez de fiarse de la semilla.** +0,211 ns es poco
+   margen, y se llegó ahí probando semillas del fitter. Es frágil.
+4. **Bajar `R_MAX` de 64 a lo que de verdad se use.** Dimensiona los
+   acumuladores del CIC (40 bits hoy). Con R_MAX=16 se ahorran 8 bits por
+   acumulador: menos lógica y más margen de tiempo, gratis.
+5. **Mover la detección de FCCH al fabric.** Es la ganancia grande de verdad
+   para GSM: quita el USB de la ecuación por completo.
+6. **Captura disparada por umbral.** Que el FPGA guarde muestras solo cuando la
+   potencia pasa de un límite. Imposible de hacer desde el PC.
+7. **Canalizador para varias emisoras a la vez.** Hay sitio de sobra: se usan
+   13 de 342 bloques DSP y el 8 % de la lógica.
+
+### 🧾 Veredicto
+
+| | |
+|---|---|
+| ¿Rompe algo? | **No.** Mismo caudal, mismos tests, mismo audio |
+| ¿Aporta algo hoy? | **Poco**: solo el medidor de potencia por lectura |
+| ¿Cuesta algo? | +36 % de lógica y la mitad del margen de tiempo |
+| ¿Está probado el camino? | **Sí**, de punta a punta: host → USB → Nios → Wishbone → fabric |
+| ¿Merece la pena seguir? | **Sí, pero solo si se arreglan las escrituras.** Sin eso es un cimiento sin casa |
+
+---
+
+<a id="estructura"></a>
+
+## 🗂️ Estructura del repo
 
 ```
 receptorfm/
@@ -916,7 +1112,9 @@ superior dice exactamente a qué URL está llamando.
 
 ---
 
-## Fallos encontrados y corregidos
+<a id="fallos"></a>
+
+## 🐛 Fallos encontrados y corregidos
 
 Todos verificados sobre la placa real, no deducidos leyendo el código.
 
