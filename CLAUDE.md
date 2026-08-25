@@ -278,23 +278,54 @@ entorno (`libtorchaudio.abi3.so` no carga) y se desinstaló a propósito.
   dominio RX, hay que volver a mirar el timing. Lo correcto a medio plazo es
   seguir segmentando, no depender de la semilla.
 
-### ⛔ Bloqueo: el árbol `vendor/bladeRF` es v0.16.0
+### ✅ Resuelto: la cadena de versiones (2026-08-25, tarde)
 
-El bitstream propio **carga bien y entrega el 25 % de las muestras**. El
-bitstream base — **Nuand sin una sola línea nuestra, compilado aquí** — da
-exactamente el mismo 25 %. Luego **no es el DSP: es la versión del árbol**,
-que es la v0.16.0 contra una libbladeRF 2.5.0 que no la entiende. Es el mismo
-desastre documentado más arriba, ahora desde el lado del código fuente.
+El 25 % de caudal era una **cadena de dependencias**, no el DSP:
 
-Para desbloquear: actualizar libbladeRF a la 2025.10, o compilar el árbol en
-v0.14.0. **Y volver a medir el caudal.**
+```
+HDL v0.16.0 --exige--> firmware FX3 v2.6.0 --y--> libbladeRF >= 2.6
+```
 
-La placa no ha quedado tocada: nunca se escribió flash (`-l`, nunca `-L`), así
-que **desenchufar y enchufar la devuelve a la v0.14.0** de fábrica.
+La libbladeRF 2.5.0 de Ubuntu no comprobaba el requisito de firmware: abría la
+placa sin quejarse y la dejaba al 25 %. La 2.6.1 lo detecta y lo dice.
 
-### Trampa nueva
+Lo demostró el bitstream base — Nuand sin una línea nuestra — dando el mismo
+25 %.
 
-`build_bladerf.sh` **sin** `-D` deja la salida en `hostedxA9-<fecha>/`. El
-directorio `hostedxA9/` se queda con el bitstream de un build anterior, y es
-facilísimo cargar el equivocado (pasó en esta sesión: el `md5sum` coincidía
-con el del build base). **Comparar el md5 antes de cargar.**
+Estado actual, todo verificado sobre la placa:
+
+| Pieza | Versión |
+|---|---|
+| libbladeRF | 2.6.1 (de `vendor/bladeRF/host`, en `/usr/local/lib`) |
+| bladeRF-cli | 1.10.0 (en `/usr/local/bin`) |
+| Firmware FX3 | 2.6.0-git-09c82087 |
+| FPGA en flash | v0.16.0 oficial (arranque autónomo) |
+| **Caudal** | **100 %** (el test pasa) |
+
+El paquete de Ubuntu sigue instalado y sin tocar; `/usr/local` lo tapa. Para
+revertir: borrar los ficheros de `/usr/local` y `ldconfig`.
+
+### Trampas nuevas de esta sesión
+
+| Trampa | Consecuencia |
+|---|---|
+| `BladeRF.dev` es `struct bladerf *[1]`, no `struct bladerf *` | Cualquier llamada CFFI directa revienta con TypeError. Hay que pasar **`b.dev[0]`**. El prompt de FPGA lo tenía mal |
+| `wb_adr` llega como dirección de **palabra** | Los offsets del mapa hay que multiplicarlos por 4. El registro de versión (0x34) responde en el offset 0xD0 |
+| `bladerf_device_reset()` recarga el firmware | **No hace falta desenchufar** tras actualizar el FX3 |
+| Actualizar el FX3 deja la flash del FPGA obsoleta | fw v2.6.0 **rechaza** un FPGA v0.14.0. Hay que grabar también un FPGA >= v0.16.0 en flash o la placa no abre tras un ciclo de alimentación |
+| `build_bladerf.sh` sin `-D` | La salida va a `hostedxA9-<fecha>/`. `hostedxA9/` se queda con un build ANTERIOR. Comparar `md5sum` antes de cargar |
+
+### Pendiente conocido
+
+- **Las escrituras Wishbone no aterrizan.** `bladerf_wishbone_master_write`
+  devuelve `rc=0` pero ningún offset cambia el comportamiento del bloque. Las
+  lecturas SÍ funcionan (versión 0x00000100, power meter midiendo señal real),
+  así que bus, Nios y esclavo están probados. El fallo está en el decodificador
+  de escritura del VHDL, que usa `wb_adr(7 downto 2)` sobre una dirección que
+  ya es de palabra. Requiere resintetizar.
+- **`test_manual_gain_actually_changes_signal_level` falla** con el stack
+  nuevo, y falla **también con el bitstream y firmware oficiales**: a ganancia
+  0 el nivel medido sale ~6 dB por ENCIMA del de ganancia 20, porque a ganancia
+  0 la medida la domina el suelo, no la señal. El control de ganancia funciona:
+  barrido de -10 a 60 dB monótono con ~50 dB de recorrido. El umbral de 8 dB
+  del test es demasiado fino en el extremo bajo del rango.

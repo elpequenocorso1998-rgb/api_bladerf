@@ -20,6 +20,7 @@ del aire con un error de separación entre subportadoras del **0,0 %**.
 - [Tests](#tests)
 - [Procesado en la FPGA](#procesado-en-la-fpga)
 - [Estructura del repo](#estructura-del-repo)
+- [Documentación](docs/README.md)
 - [Fallos encontrados y corregidos](#fallos-encontrados-y-corregidos)
 
 ---
@@ -32,6 +33,10 @@ del aire con un error de separación entre subportadoras del **0,0 %**.
 pip install -r bladerf-control-center/requirements.txt
 pip install bladerf          # bindings oficiales de Nuand (API 2.x)
 ```
+
+Esta máquina usa **libbladeRF 2.6.1** compilada del fuente en `/usr/local`,
+no la 2.5.0 del paquete de Ubuntu — hace falta para el firmware FX3 v2.6.0 y
+el FPGA v0.16.0. Ver [El stack, alineado](#el-stack-alineado-resuelto-el-2026-08-25).
 
 ### 2. Conecta la placa a un puerto **USB 3.0**
 
@@ -511,8 +516,21 @@ pytest -m "not hardware"    # solo los que no necesitan la BladeRF
 pytest -m hardware -v       # solo contra la placa real
 ```
 
-Estado actual: **85 tests, todos en verde** con la placa conectada
-(verificado el 2026-08-25, sin saltos).
+Estado actual: **115 tests con la placa conectada — 114 en verde**
+(verificado el 2026-08-25 con el stack nuevo: libbladeRF 2.6.1, firmware FX3
+v2.6.0, FPGA v0.16.0).
+
+El que falla es `test_manual_gain_actually_changes_signal_level`, y **falla
+también con el bitstream y el firmware oficiales de Nuand**, así que no lo
+causa nada de este repositorio. Con el stack nuevo, a ganancia 0 el nivel
+medido sale unos 6 dB por ENCIMA que a ganancia 20, porque a ganancia 0 la
+medida la domina el suelo de ruido y no la señal. El control de ganancia
+funciona: barrido de −10 a 60 dB monótono con ~50 dB de recorrido. El umbral
+de 8 dB del test es demasiado fino en el extremo bajo del rango.
+
+Se deja en rojo a propósito: es una medida real que ya no se cumple, y
+aflojar el umbral para que pase escondería justamente lo que el test acaba de
+descubrir.
 
 Los tests de `tests/test_hardware.py` corren contra el dispositivo real y cada
 uno vigila un fallo concreto que apareció en este proyecto: canal RX correcto,
@@ -663,50 +681,102 @@ exacta (integradores y peines se cancelan) y el NCO con `dphase=0` multiplica
 por (1,0). Eso da un A/B directo contra lo conocido y una salida de emergencia.
 
 
-### ⛔ El bloqueo actual: el árbol de Nuand es v0.16.0
+### El stack, alineado (resuelto el 2026-08-25)
 
-**Todo lo anterior compila, cierra timing y se carga en la placa. Y aun así el
-bitstream no se puede usar todavía**, por una razón que no tiene nada que ver
-con el DSP.
-
-El checkout de `vendor/bladeRF` es la **v0.16.0**, y con la libbladeRF 2.5.0
-instalada eso significa el desastre ya conocido de este proyecto: la placa
-entrega **el 25 % de las muestras sin dar ni un error**.
-
-Medido en esta sesión, sobre la placa:
-
-| Bitstream | Caudal pedido | Caudal real |
-|---|---|---|
-| `hostedxA9-receptorfm-v1.0.rbf` (con nuestra cadena DSP) | 2 Msps | **0,500 Msps — 25 %** |
-| `hostedxA9-base-v0.14-ref.rbf` (**Nuand sin tocar**, compilado aquí) | 2 Msps | **0,500 Msps — 25 %** |
-
-La segunda fila es la importante: es el diseño oficial **sin una sola línea
-nuestra**, y da exactamente el mismo 25 %. **La causa no es la cadena DSP, es
-la versión del árbol de fuentes.**
-
-Lo cazó el test que existe justo para esto:
+Durante un tiempo el bitstream propio entregaba **el 25 % de las muestras**. La
+causa resultó ser una cadena de dependencias de versión, no el DSP:
 
 ```
-solo se reciben 0.500 Msps de los 2 Msps pedidos (25%)
+HDL v0.16.0  ──exige──>  firmware FX3 v2.6.0  ──y──>  libbladeRF ≥ 2.6
 ```
 
-> El nombre `hostedxA9-base-v0.14-ref.rbf` es engañoso y se mantiene por
-> trazabilidad: se llamó así por la versión que la placa lleva en **flash**,
-> no por la del árbol con el que se compiló, que es v0.16.0.
+La libbladeRF 2.5.0 que traía Ubuntu **no comprobaba** ese requisito: abría la
+placa, no daba ni un error, y la dejaba corriendo a un cuarto de caudal. La
+2.6.1 lo detecta y lo dice con todas las letras:
 
-**Para poder usar cualquier bitstream propio hay que resolver esto antes.** Dos
-caminos:
+```
+FPGA v0.16.0 was detected, which requires firmware v2.6.0 or later.
+The device firmware is currently v2.4.0.
+```
 
-1. **Actualizar libbladeRF a la 2025.10** (compilándola del fuente de Nuand;
-   Ubuntu noble solo trae `0.2023.02`). Es el camino bueno: desbloquea el
-   v0.16.0 oficial y el propio.
-2. **Compilar desde el árbol en v0.14.0**, que es la versión que la libbladeRF
-   instalada sí entiende. Más rápido, pero deja el proyecto anclado a una
-   versión vieja.
+El experimento que lo demostró: el bitstream **base — Nuand sin una sola línea
+nuestra, compilado aquí —** daba exactamente el mismo 25 %. No era el DSP.
 
-Mientras tanto la placa sigue funcionando con normalidad: el FPGA es volátil y
-la **flash conserva la v0.14.0 intacta**. Basta con desenchufar y volver a
-enchufar.
+Estado actual, verificado sobre la placa:
+
+| Pieza | Versión |
+|---|---|
+| libbladeRF | **2.6.1** (compilada de `vendor/bladeRF/host`, en `/usr/local`) |
+| bladeRF-cli | **1.10.0** |
+| Firmware FX3 | **2.6.0-git-09c82087** |
+| FPGA en flash | **v0.16.0** (oficial de Nuand, arranque autónomo) |
+| Caudal | **2,000 Msps de 2 pedidos — 100 %** |
+
+> El paquete `libbladerf2` de Ubuntu sigue instalado y sin tocar en
+> `/lib/x86_64-linux-gnu`. La 2.6.1 vive en `/usr/local/lib`, que `ldconfig`
+> resuelve primero. Para volver atrás basta con borrar los ficheros de
+> `/usr/local` y ejecutar `ldconfig`.
+
+#### Cómo se actualizó
+
+```bash
+sudo apt-get install -y libusb-1.0-0-dev libtecla-dev libcurl4-openssl-dev libncurses-dev
+cd vendor/bladeRF/host && mkdir -p build && cd build
+cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
+      -DENABLE_BACKEND_LIBUSB=ON -DBUILD_DOCUMENTATION=OFF -DINSTALL_UDEV_RULES=OFF ..
+make -j$(nproc) && sudo make install && sudo ldconfig
+
+# Firmware FX3 (verificar la descarga con dos bajadas independientes)
+curl -o vendor/fx3_fw/bladeRF_fw_latest.img https://www.nuand.com/fx3/bladeRF_fw_latest.img
+bladeRF-cli -f vendor/fx3_fw/bladeRF_fw_latest.img
+```
+
+> **No hace falta desenchufar para que arranque el firmware nuevo.**
+> `bladerf_device_reset()` reenumera el dispositivo y el FX3 recarga desde
+> flash. Ojo con el puntero: la función quiere `struct bladerf *`, y
+> `BladeRF.dev` es `struct bladerf *[1]` — hay que pasar **`b.dev[0]`**.
+
+> ⚠️ Tras actualizar el firmware, la flash tenía todavía el FPGA v0.14.0, que
+> el firmware v2.6.0 **rechaza**. Un ciclo de alimentación habría dejado la
+> placa sin abrir. Por eso se grabó el v0.16.0 oficial en flash: ahora la
+> placa arranca sola y coherente, y el bitstream propio se carga a RAM
+> encima cuando se quiere.
+
+### Estado del bloque en el FPGA
+
+Verificado sobre la placa con el bitstream propio cargado:
+
+| Qué | Resultado |
+|---|---|
+| Registro de versión (0x34) | **0x00000100** ✅ |
+| Offsets sin mapear | `0xDEADBEEF` ✅ |
+| Power meter con RX en marcha | potencia y pico **variando con la señal real** ✅ |
+| CDC `rx_clock` → `sys_clock` | ✅ |
+| **Escrituras de control** | ❌ **no llegan** (ver abajo) |
+
+#### `wb_adr` es dirección de PALABRA, no de byte
+
+Los offsets del mapa de registros son de byte, pero al esclavo le llega el
+offset **dividido entre 4**. El registro de versión (0x34) responde cuando se
+pide el offset **0xD0**.
+
+Se descubrió sondeando: *todos* los offsets devolvían `0xDEADBEEF` — que es el
+centinela de "sin mapear" de nuestro propio bloque, así que ya demostraba que
+el bloque estaba vivo y contestando — y el mapa entero aparecía 4 veces más
+arriba. `sdr/fpga_ctrl.py` lo compensa con `WB_ADDR_SCALE = 4`.
+
+#### Pendiente: las escrituras no aterrizan
+
+`bladerf_wishbone_master_write` devuelve `rc=0`, pero ningún offset del rango
+`0x00..0xFF` cambia el comportamiento del bloque (comprobado barriendo
+`pm_window` y midiendo si la potencia integrada escala: no escala). Las
+**lecturas sí funcionan**, así que el bus, el Nios y el esclavo están
+probados; el fallo está en la decodificación de escritura del VHDL, que usa
+`wb_adr(7 downto 2)` sobre una dirección que ya es de palabra. Requiere
+resintetizar.
+
+Mientras tanto los valores por defecto del bloque son el **bypass**, así que
+la cadena es transparente y la radio funciona con normalidad.
 
 ### Cómo se construye
 
@@ -801,19 +871,21 @@ receptorfm/
 │   │   └── analyzers/          Detección e identificación de estándares
 │   │       ├── ofdm.py         Estimación ciega de parámetros OFDM
 │   │       └── standards.py    DVB-T / DAB+ / LTE / 5G NR / WiFi
-│   ├── tests/                  85 tests, incluidos los de hardware real
+│   ├── tests/                  115 tests, incluidos los de hardware real
 │   └── web/                    Dashboard clásico (servido por Flask)
 ├── frontend/                   Frontend Next.js: paneles, cliente de API, Dockerfile
 ├── docker-compose.yml          Frontend en Docker (puerto 3000); el backend no va
 ├── Makefile                    make run / status / stop (backend en host + Docker)
 ├── fpga/                       Procesado dentro del FPGA (Cyclone V, Quartus)
 │   ├── ip/receptorfm/synthesis/  Bloques VHDL propios (CIC, NCO, power meter, ctrl WB)
-│   └── sim/                    Modelos dorados bit-exactos en Python
-├── docs/fpga/                  Tutorial de FPGA y prompt de continuación
-├── docs/prompts/               Prompts de continuación para agentes (opencode)
-├── docs/research/              Informes técnicos generados con subagentes
+│   ├── sim/                    Modelos dorados bit-exactos en Python
+│   └── patches/                Cambios sobre el árbol de Nuand (que no se versiona)
+├── docs/                       Índice en docs/README.md
+│   ├── fpga/                   Tutorial de FPGA
+│   ├── prompts/                Prompts de continuación para agentes
+│   └── research/               Informes técnicos generados con subagentes
 ├── vendor/                     Árbol HDL de Nuand y Quartus (NO versionado, ~4 GB)
-├── legacy/                     Scripts originales de junio (API antigua)
+├── legacy/                     Script original de junio (API 1.x, no funciona tal cual)
 ├── tools/qwen_subagents.py     Orquestador de subagentes vía LiteLLM
 ├── opencode.example.json       Config de opencode SIN la clave
 └── CLAUDE.md                   Contexto y diagnóstico del hardware

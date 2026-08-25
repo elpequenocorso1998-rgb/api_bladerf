@@ -154,7 +154,7 @@ Estructura:
     │   ├── sdr/dsp.py              <- demodulación FM/AM, espectro
     │   ├── sdr/bandplan.py         <- bandas y permisos de TX
     │   ├── sdr/analyzers/          <- detección de estándares
-    │   └── tests/                  <- 44 tests
+    │   └── tests/                  <- 115 tests
     └── frontend/                   <- FRONTEND (tu trabajo)
         ├── Dockerfile
         ├── package.json

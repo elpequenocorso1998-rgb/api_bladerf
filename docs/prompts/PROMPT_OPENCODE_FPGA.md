@@ -12,35 +12,51 @@
 
 ---
 
-## ⛔ LO PRIMERO: el árbol de Nuand es v0.16.0 y eso bloquea todo
+## ✅ El stack ya está alineado (no lo toques)
 
-**Antes de tocar nada de DSP, resuelve esto.** Todo el VHDL compila, cierra
-timing y se carga en la placa — y aun así el bitstream entrega **el 25 % de
-las muestras**, porque `vendor/bladeRF` está en la **v0.16.0** y la libbladeRF
-instalada es la **2.5.0**, que no la entiende.
+Esto YA está resuelto. No repitas la investigación:
 
-Medido sobre la placa el 2026-08-25:
-
-| Bitstream | Pedido | Real |
+| Pieza | Versión | Dónde |
 |---|---|---|
-| Con nuestra cadena DSP | 2 Msps | **0,500 Msps (25 %)** |
-| **Nuand sin tocar**, compilado aquí | 2 Msps | **0,500 Msps (25 %)** |
+| libbladeRF | **2.6.1** | `/usr/local/lib` (tapa a la 2.5.0 de Ubuntu) |
+| bladeRF-cli | **1.10.0** | `/usr/local/bin` |
+| Firmware FX3 | **2.6.0** | en la placa |
+| FPGA en flash | **v0.16.0** oficial | arranque autónomo |
+| Caudal | **100 %** | el test pasa |
 
-La segunda fila es la prueba: el diseño oficial **sin una sola línea nuestra**
-da el mismo 25 %. **No es la cadena DSP. Es la versión del árbol.**
+El 25 % era una cadena de versiones: `HDL v0.16.0 → exige fw FX3 v2.6.0 → y
+libbladeRF ≥ 2.6`. La 2.5.0 no comprobaba el requisito de firmware y dejaba la
+placa al 25 % **sin dar ni un error**.
 
-No pierdas tiempo depurando el VHDL por esto. Arréglalo por uno de los dos
-caminos:
+### Estado del bloque en el FPGA
 
-1. **Actualizar libbladeRF a la 2025.10** (compilar del fuente de Nuand). Es el
-   camino bueno.
-2. **Compilar el árbol en v0.14.0**, la versión que la libbladeRF instalada sí
-   entiende.
+Con el bitstream propio cargado (`bladeRF-cli -l fpga/bitstreams/hostedxA9-receptorfm-v1.0.rbf`):
 
-Y **vuelve a medir el caudal** después. La placa entretanto funciona: el FPGA
-es volátil y la flash conserva la v0.14.0. Desenchufar y enchufar la restaura.
+- Registro de versión (0x34) → **0x00000100** ✅
+- Offsets sin mapear → `0xDEADBEEF` ✅
+- Power meter midiendo señal real con RX en marcha ✅
+- **Escrituras de control → NO llegan** ❌ ← *esto es lo siguiente que hay que arreglar*
 
----
+### Lo siguiente: arreglar las escrituras Wishbone
+
+`bladerf_wishbone_master_write` devuelve `rc=0` pero ningún offset de
+`0x00..0xFF` cambia nada (comprobado barriendo `pm_window` y midiendo si la
+potencia integrada escala: no escala). Las lecturas sí funcionan, así que el
+bus, el Nios y el esclavo están probados.
+
+**La sospecha, con fundamento:** `wb_adr` llega como dirección de **palabra**
+(el registro 0x34 responde al pedir el offset 0xD0 = 0x34·4). El decodificador
+de LECTURA compara el valor completo contra constantes de byte y por eso
+acierta. El de ESCRITURA usa `wb_adr(7 downto 2)`, que sobre una dirección ya
+de palabra divide otra vez entre 4. Hay que decidir UNA convención y usarla en
+los dos sitios.
+
+Cómo comprobar que lo has arreglado, sin adivinar:
+
+```bash
+# Escribe pm_window grande y mira si la potencia integrada escala.
+# Si no escala, la escritura no ha llegado.
+```
 
 ## 0. Lee esto antes de tocar nada
 

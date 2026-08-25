@@ -49,3 +49,6 @@ fpga/logs/
 vendor/quartus_dl/
 # Bitstreams compilados (12 MB cada uno). Se regeneran con el build.
 fpga/bitstreams/
+
+# Cachés de herramientas
+.pytest_cache/

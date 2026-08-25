@@ -69,6 +69,17 @@ UNMAPPED = 0xDEADBEEF
 #: Versión del bloque que este módulo sabe manejar.
 EXPECTED_VERSION = 0x000100
 
+#: Los offsets de arriba son de BYTE, pero `wb_adr` llega al esclavo como
+#: dirección de PALABRA: el offset que se le pasa a libbladeRF acaba dividido
+#: entre 4 por el camino Avalon->Wishbone. Medido sobre la placa: el registro
+#: de versión (0x34) responde cuando se pide el offset 0xD0 = 0x34*4.
+#:
+#: Se descubrió sondeando el bus: TODOS los offsets devolvían 0xDEADBEEF (el
+#: centinela de "sin mapear" de nuestro propio bloque, que ya demostraba que
+#: el bloque estaba vivo y contestando), y el mapa entero aparecía 4 veces más
+#: arriba. Sin este factor no se acierta ni un registro.
+WB_ADDR_SCALE = 4
+
 #: El NCO de Nuand acumula fase módulo 8192, NO 65536. El comentario del
 #: nco_mixer.vhd original decía 65536 y estaba mal; con 65536 la traslación
 #: sale 8 veces corta. Verificado con fpga/sim/check_nco_mixer.py.
@@ -116,12 +127,26 @@ class FpgaControl:
         self._lib, self._ffi = libbladeRF, ffi
         return True
 
+    def _handle(self):
+        """El puntero que esperan las funciones C.
+
+        `BladeRF.dev` es un `struct bladerf *[1]` (un array de un puntero), y
+        las funciones piden un `struct bladerf *`. Pasar `dev` directamente
+        revienta con:
+
+            TypeError: initializer for ctype 'struct bladerf *' must be a
+            pointer to same type, not cdata 'struct bladerf *[1]'
+
+        Hay que desreferenciar. Verificado sobre la placa.
+        """
+        return self._sdr.dev[0]
+
     def wb_write(self, offset: int, value: int) -> None:
         """Escribe una palabra de 32 bits en el bus Wishbone."""
         if not self._load():
             raise FpgaControlUnavailable("libbladeRF sin acceso Wishbone")
         rc = self._lib.bladerf_wishbone_master_write(
-            self._sdr.dev, int(offset), int(value) & 0xFFFFFFFF
+            self._handle(), int(offset) * WB_ADDR_SCALE, int(value) & 0xFFFFFFFF
         )
         if rc != 0:
             raise FpgaControlUnavailable(f"escritura Wishbone en 0x{offset:02x}: rc={rc}")
@@ -131,7 +156,9 @@ class FpgaControl:
         if not self._load():
             raise FpgaControlUnavailable("libbladeRF sin acceso Wishbone")
         out = self._ffi.new("uint32_t *")
-        rc = self._lib.bladerf_wishbone_master_read(self._sdr.dev, int(offset), out)
+        rc = self._lib.bladerf_wishbone_master_read(
+            self._handle(), int(offset) * WB_ADDR_SCALE, out
+        )
         if rc != 0:
             raise FpgaControlUnavailable(f"lectura Wishbone en 0x{offset:02x}: rc={rc}")
         return int(out[0])
